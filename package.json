@@ -6,7 +6,7 @@
   "packageManager": "pnpm@10.4.1",
   "scripts": {
     "check": "tsc --noEmit",
-    "build": "rollup -c",
+    "build": "rollup -c --forceExit",
     "test": "python3 -m unittest discover -s tests -v"
   },
   "dependencies": {

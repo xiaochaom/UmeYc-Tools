@@ -16,4 +16,4 @@ pnpm build
 python3 scripts/package.py
 ```
 
-在 Decky 开发者模式从 ZIP 安装 `out/UmeYc-Tools.zip`。首次真机验证建议先保证手柄或外接鼠标可用，再确认关闭和开启都生效；最后检查触屏、手柄和休眠唤醒。自动化测试使用模拟 sysfs，不接触真实输入设备。
+可从 [GitHub Releases](https://github.com/xiaochaom/UmeYc-Tools/releases/latest) 下载 `UmeYc-Tools.zip`，或使用本地构建的 `out/UmeYc-Tools.zip`，在 Decky 开发者模式从 ZIP 安装。首次真机验证建议先保证手柄或外接鼠标可用，再确认关闭和开启都生效；最后检查触屏、手柄和休眠唤醒。自动化测试使用模拟 sysfs，不接触真实输入设备。
