@@ -1,0 +1,11 @@
+{
+  "name": "UmeYc-Tools",
+  "author": "xiaochaom",
+  "flags": ["root"],
+  "api_version": 1,
+  "publish": {
+    "tags": ["utility", "gpd", "input"],
+    "description": "在 Decky 快捷菜单中开关 GPD Win 5 的光学触摸板。",
+    "image": ""
+  }
+}
