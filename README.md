@@ -1,10 +1,13 @@
 # UmeYc 工具集
 
-在 SteamOS 游戏模式的 Decky 快捷菜单中，单独开启或关闭 **GPD Win 5（G1618-05）** 的光学触摸板。
+在 SteamOS 游戏模式中打开 **Decky → UmeYc 工具集 → CPU 和 GPU 温度**，再从快捷菜单的「性能」页选择性能覆盖等级。2 档使用横栏，3 档展示详细数据，4 档还显示各个 CPU 核心的负载和频率。点「刷新读数」可查看当前传感器温度。
 
-使用手柄打开「UmeYc 工具集 → 光学触摸板」；关闭后，这块触摸板不再发送鼠标移动和点击。用手柄重新开启。插件不关闭手柄、键盘、触屏或外接鼠标，也不切断光学传感器供电。
+插件适用于配备 `k10temp` 和 `amdgpu` 温度传感器的 AMD 掌机，已在 GPD Win 5 上验证。CPU 温度直接读取 `k10temp`，解决部分 AMD APU 在 MangoApp 中显示 0°C 的问题。GPU 温度使用 MangoApp 原生读数。
 
-插件以 Decky 的 `root` 后端操作 Linux USB 鼠标接口，只匹配 `0603:1010` 的 HID 接口 `00`。不会保存开关设置、修改 SteamOS 文件或开机自动关闭。无法恢复时可重启设备让系统重新枚举 USB。
+开关通过当前用户的 `gamescope-mangoapp.service` 加载专用预设。切换时监控层会短暂重启。设置跨重启生效，关闭开关或通过 Decky 卸载插件时恢复原预设。插件管理以下两个文件。
+
+- `~/.config/UmeYc-Tools/presets.conf`
+- `~/.config/systemd/user/gamescope-mangoapp.service.d/75-umeyc-temperatures.conf`
 
 ## 开发和打包
 
@@ -16,4 +19,4 @@ pnpm build
 python3 scripts/package.py
 ```
 
-可从 [GitHub Releases](https://github.com/xiaochaom/UmeYc-Tools/releases/latest) 下载 `UmeYc-Tools.zip`，或使用本地构建的 `out/UmeYc-Tools.zip`，在 Decky 开发者模式从 ZIP 安装。首次真机验证建议先保证手柄或外接鼠标可用，再确认关闭和开启都生效；最后检查触屏、手柄和休眠唤醒。自动化测试使用模拟 sysfs，不接触真实输入设备。
+在 Decky 开发者模式中选择本地构建的 `out/UmeYc-Tools.zip` 安装。

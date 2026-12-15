@@ -1,0 +1,98 @@
+import struct
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from main import CPU_READER, POWER_READER, DROPIN, SERVICE, OverlaySettings, make_presets
+
+
+class OverlayTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
+        self.hwmon = self.home / 'hwmon'
+        self.overlay = OverlaySettings(self.home, self.hwmon)
+        self.sensor('hwmon4', 'k10temp', 53125)
+        self.sensor('hwmon7', 'amdgpu', 48500)
+        control = patch('main.systemctl', return_value='active')
+        self.systemctl = control.start()
+        self.addCleanup(control.stop)
+
+    def sensor(self, number, name, value):
+        directory = self.hwmon / number
+        directory.mkdir(parents=True)
+        (directory / 'name').write_text(name + '\n')
+        (directory / 'temp1_input').write_text(f'{value}\n')
+
+    def test_live_cpu_reading_after_renumbering(self):
+        command = CPU_READER.replace('/sys/class/hwmon', str(self.hwmon))
+        self.assertEqual(self.overlay.status()['sensors'], {'cpu': 53.1, 'gpu': 48.5})
+        (self.hwmon / 'hwmon4').rename(self.hwmon / 'hwmon9')
+        (self.hwmon / 'hwmon9/temp1_input').write_text('56750\n')
+        self.assertEqual(subprocess.check_output(['/bin/sh', '-c', command], text=True).strip(), '57°C')
+
+    def test_power_output(self):
+        metrics = self.home / 'card0/device/gpu_metrics'
+        metrics.parent.mkdir(parents=True)
+        command = POWER_READER.replace('/sys/class/drm', str(self.home))
+        for version, apu, gpu, expected in [(3, 25025, 12326, '12.7W'), (3, 10, 99, '0.0W'), (2, 11, 12, '')]:
+            metrics.write_bytes(struct.pack('<HBB116xII136x', 264, version, 0, apu, gpu))
+            self.assertEqual(subprocess.check_output(['/bin/sh', '-c', command], text=True), expected)
+
+    def test_preset_order_and_temperature_source(self):
+        config = make_presets()
+        self.assertEqual(config.count('[preset '), 3)
+        for level in (2, 3, 4):
+            section = config.split(f'[preset {level}]\n')[1].split('[preset ')[0].splitlines()
+            self.assertIn('legacy_layout=0', section)
+            self.assertIn('font_size_secondary=24', section)
+            self.assertIn('gpu_temp=1', section)
+            self.assertIn('cpu_temp=0', section)
+            self.assertIn('cpu_power=0', section)
+            self.assertLess(section.index('exec=' + CPU_READER), section.index('exec=' + POWER_READER))
+            self.assertLess(section.index('gpu_temp=1'), section.index('gpu_power=1'))
+            self.assertEqual('horizontal=1' in section, level == 2)
+
+    def test_toggle_round_trip_preserves_user_files(self):
+        original = self.home / '.config/MangoHud/presets.conf'
+        other = self.overlay.dropin.parent / 'override.conf'
+        for file in [original, other]:
+            file.parent.mkdir(parents=True)
+            file.write_text('personal settings')
+        self.assertTrue(self.overlay.change(True)['enabled'])
+        self.assertEqual(self.overlay.dropin.read_text(), DROPIN)
+        self.assertEqual(self.overlay.presets.read_text(), make_presets())
+        self.systemctl.assert_any_call('restart', SERVICE)
+        self.systemctl.reset_mock()
+        self.overlay.change(True)
+        self.systemctl.assert_not_called()
+        self.assertFalse(self.overlay.change(False)['enabled'])
+        self.assertFalse(self.overlay.dropin.exists())
+        self.assertFalse(self.overlay.presets.exists())
+        for file in [original, other]:
+            self.assertEqual(file.read_text(), 'personal settings')
+
+    def test_service_failure_restores_files(self):
+        with patch.object(self.overlay, 'reload', side_effect=[OSError(), None]) as reload:
+            self.assertIn('error', self.overlay.change(True))
+            self.assertEqual(reload.call_count, 2)
+        self.assertFalse(self.overlay.dropin.exists())
+        self.assertFalse(self.overlay.presets.exists())
+
+    def test_missing_sensor_does_not_prevent_disable(self):
+        self.overlay.change(True)
+        (self.hwmon / 'hwmon4/temp1_input').unlink()
+        self.assertFalse(self.overlay.change(False)['enabled'])
+        self.assertIn('error', self.overlay.change(True))
+        self.assertFalse(self.overlay.dropin.exists())
+
+    def test_conflicting_file_is_preserved(self):
+        self.overlay.dropin.parent.mkdir(parents=True)
+        self.overlay.dropin.write_text('external settings')
+        for state in (True, False):
+            self.assertIn('error', self.overlay.change(state))
+            self.assertEqual(self.overlay.dropin.read_text(), 'external settings')
+        self.systemctl.assert_not_called()

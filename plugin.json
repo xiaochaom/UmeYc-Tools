@@ -1,11 +1,15 @@
 {
   "name": "UmeYc-Tools",
   "author": "xiaochaom",
-  "flags": ["root"],
+  "flags": [],
   "api_version": 1,
   "publish": {
-    "tags": ["utility", "gpd", "input"],
-    "description": "在 Decky 快捷菜单中开关 GPD Win 5 的光学触摸板。",
+    "tags": [
+      "utility",
+      "monitoring",
+      "mangohud"
+    ],
+    "description": "在 SteamOS 性能覆盖等级 2、3、4 中显示 CPU 和 GPU 温度。",
     "image": ""
   }
 }

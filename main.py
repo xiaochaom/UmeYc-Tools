@@ -1,115 +1,192 @@
-"""Decky backend for the GPD Win 5 optical touchpad."""
+"""User-scoped SteamOS MangoApp temperature presets."""
 
 import asyncio
+import os
 from pathlib import Path
-import re
+import pwd
+import subprocess
+import tempfile
+
+SERVICE = 'gamescope-mangoapp.service'
+DROPIN = '[Service]\nEnvironment=MANGOHUD_PRESETSFILE=%h/.config/UmeYc-Tools/presets.conf\n'
+HEADER = '# Managed by UmeYc-Tools\n'
+# MangoApp runs this fixed command in its existing shell. Resolve hwmon by name
+# on each sample because the kernel may renumber sensors after sleep.
+CPU_READER = " ".join("""
+for d in /sys/class/hwmon/hwmon*; do
+    read -r n < "$d/name" && [ "$n" = k10temp ] || continue;
+    read -r v < "$d/temp1_input" && [ "$v" -gt 0 ] || continue;
+    printf '%s°C' "$(( (v + 500) / 1000 ))";
+    break;
+done
+""".split())
+
+# AMD gpu_metrics v3.0 stores APU and GFX power in mW at offsets 120 and
+# 124. Read one snapshot. Match MangoApp's max(0, APU - GFX) calculation.
+POWER_READER = " ".join("""
+for f in /sys/class/drm/card[0-9]*/device/gpu_metrics; do
+    [ -r "$f" ] || continue;
+    set -- $(od -An -v -tu4 -N128 "$f");
+    [ -n "${32}" ] && [ "$(( $1 >> 16 ))" -eq 3 ] || continue;
+    [ "${31}" -lt 4294967295 ] && [ "${32}" -lt 4294967295 ] || continue;
+    w=$(( (${31} - ${32} + 50) / 100 ));
+    [ "$w" -ge 0 ] || w=0;
+    printf '%d.%dW' "$((w / 10))" "$((w % 10))";
+    break;
+done
+""".split())
 
 
-USB_DEVICE = re.compile(r"[0-9]+-[0-9]+(?:\.[0-9]+)*")
+def make_presets():
+    # Native CPU watts are attached to cpu_stats, ahead of the custom sensor.
+    cpu = 'cpu_stats=1\ncpu_temp=0\ncpu_power=0\nexec=' + CPU_READER + '\nexec=' + POWER_READER
+    gpu = 'gpu_stats=1\ngpu_temp=1\ngpu_power=1'
+    memory = 'ram=1\nvram=1\nbattery=1'
+    sections = [
+        f'''[preset 2]
+horizontal=1
+legacy_layout=0
+font_size_secondary=24
+table_columns=20
+fps=1
+frame_timing=1
+frametime=0
+{cpu}
+{gpu}
+{memory}
+hud_no_margin=1
+battery_watt=1
+battery_time=1''',
+    ]
+    for level in (3, 4):
+        cores = 'core_load=1\n' if level == 4 else ''
+        details = 'network=1\nrefresh_rate=1\nframe_timing_detailed=1\ndebug=1' if level == 4 else 'debug=0'
+        sections.append(f'''[preset {level}]
+legacy_layout=0
+font_size_secondary=24
+{gpu}
+gpu_mem_clock=1
+gpu_core_clock=1
+{cpu}
+cpu_mhz=1
+{cores}{memory}
+hdr=1
+fps=1
+frame_timing=1
+{details}''')
+    return HEADER + '\n\n'.join(sections) + '\n'
 
 
-class TouchpadUnavailable(Exception):
-    pass
-
-
-class OpticalTouchpad:
-    def __init__(self, sysfs=Path("/sys")):
-        self.dmi = sysfs / "class/dmi/id"
-        self.usb = sysfs / "bus/usb"
-
-    @staticmethod
-    def read(path):
-        return path.read_text(encoding="ascii").strip()
-
-    def mouse_interface(self):
+def read_sensors(hwmon):
+    values = {'cpu': None, 'gpu': None}
+    for directory in hwmon.glob('hwmon*'):
         try:
-            vendor = self.read(self.dmi / "sys_vendor")
-            model = self.read(self.dmi / "product_name")
-        except FileNotFoundError as error:
-            raise TouchpadUnavailable("未能确认设备型号") from error
-        if (vendor, model) != ("GPD", "G1618-05"):
-            raise TouchpadUnavailable("此开关仅支持 GPD Win 5（G1618-05）")
-
-        devices = self.usb / "devices"
-        matching = []
-        for device in devices.iterdir():
-            if not USB_DEVICE.fullmatch(device.name):
+            name = (directory / 'name').read_text().strip()
+            key = {'k10temp': 'cpu', 'amdgpu': 'gpu'}.get(name)
+            if not key or values[key] is not None:
                 continue
-            try:
-                identity = (self.read(device / "idVendor"), self.read(device / "idProduct"))
-            except FileNotFoundError:
-                continue
-            if identity == ("0603", "1010"):
-                matching.append(device)
-        if len(matching) != 1:
-            raise TouchpadUnavailable("未找到唯一的光学触摸板（0603:1010）")
+            value = int((directory / 'temp1_input').read_text())
+            if 0 < value < 200000:
+                values[key] = round(value / 1000, 1)
+        except (OSError, ValueError):
+            continue
+    return values
 
-        device = matching[0]
-        interfaces = []
-        for interface in devices.glob(f"{device.name}:*.*"):
-            try:
-                signature = tuple(self.read(interface / key) for key in (
-                    "bInterfaceNumber", "bInterfaceClass", "bInterfaceProtocol",
-                ))
-            except FileNotFoundError:
-                continue
-            if signature == ("00", "03", "02"):
-                interfaces.append(interface)
-        if len(interfaces) != 1:
-            raise TouchpadUnavailable("未找到唯一的光学触摸板鼠标接口")
-        return interfaces[0]
 
-    def interface_state(self, interface):
-        authorized = self.read(interface / "authorized")
-        driver_link = interface / "driver"
-        driver = driver_link.resolve().name if driver_link.is_symlink() else None
-        if authorized not in {"0", "1"} or driver not in {None, "usbhid"}:
-            raise TouchpadUnavailable("鼠标接口的授权状态或驱动不受支持")
-        if authorized == "0" and driver is not None:
-            raise TouchpadUnavailable("触摸板接口尚未断开驱动，请刷新状态")
-        return authorized, driver
+def write_file(path, data):
+    if data is None:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            file.write(data)
+            file.flush()
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def systemctl(*args):
+    runtime = f'/run/user/{os.getuid()}'
+    env = dict(os.environ, XDG_RUNTIME_DIR=runtime, DBUS_SESSION_BUS_ADDRESS=f'unix:path={runtime}/bus')
+    return subprocess.run(['/usr/bin/systemctl', '--user', *args], env=env, timeout=12,
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+class OverlaySettings:
+    def __init__(self, home=None, hwmon=Path('/sys/class/hwmon')):
+        config = (home or Path(pwd.getpwuid(os.getuid()).pw_dir)) / '.config'
+        self.presets = config / 'UmeYc-Tools/presets.conf'
+        self.dropin = config / 'systemd/user' / (SERVICE + '.d') / '75-umeyc-temperatures.conf'
+        self.hwmon = hwmon
 
     def status(self):
         try:
-            authorized, driver = self.interface_state(self.mouse_interface())
-            return {"enabled": authorized == "1" and driver == "usbhid"}
-        except TouchpadUnavailable as error:
-            return {"enabled": None, "error": str(error)}
+            enabled = self.dropin.exists() and self.dropin.read_text() == DROPIN
+            return {'enabled': enabled, 'sensors': read_sensors(self.hwmon)}
         except OSError:
-            return {"enabled": None, "error": "无法读取光学触摸板状态"}
+            return {'enabled': None, 'error': '无法读取监控层配置'}
 
-    def set_enabled(self, enabled):
+    def reload(self):
+        systemctl('daemon-reload')
+        if systemctl('show', '-p', 'ActiveState', '--value', SERVICE) in ('active', 'activating', 'reloading'):
+            systemctl('restart', SERVICE)
+            systemctl('is-active', SERVICE)
+
+    def change(self, enabled):
         if type(enabled) is not bool:
-            return {**self.status(), "error": "无效的开关状态"}
+            return {**self.status(), 'error': '无效的开关状态'}
+        if enabled and None in read_sensors(self.hwmon).values():
+            return {**self.status(), 'error': '需要可用的 k10temp 和 amdgpu 温度传感器'}
+        desired = {self.presets: make_presets().encode(), self.dropin: DROPIN.encode()}
+        old = {}
         try:
-            interface = self.mouse_interface()
-            authorized, driver = self.interface_state(interface)
-            if enabled:
-                if authorized == "0":
-                    (interface / "authorized").write_text("1", encoding="ascii")
-                if driver is None:
-                    (self.usb / "drivers_probe").write_text(interface.name, encoding="ascii")
-            elif authorized == "1":
-                (interface / "authorized").write_text("0", encoding="ascii")
-            status = self.status()
-            if status.get("enabled") is not enabled and "error" not in status:
-                status["error"] = "未能确认切换成功；请重试开启或重启设备恢复"
-            return status
-        except TouchpadUnavailable as error:
-            return {**self.status(), "error": str(error)}
-        except OSError:
-            return {**self.status(), "error": "切换失败；请检查 Decky 后端权限，或重试开启"}
+            for path in desired:
+                if path.is_symlink():
+                    return {**self.status(), 'error': '插件配置路径已有符号链接'}
+                old[path] = path.read_bytes() if path.exists() else None
+            if (old[self.dropin] not in (None, DROPIN.encode()) or
+                    (old[self.presets] is not None and not old[self.presets].startswith(HEADER.encode()))):
+                return {**self.status(), 'error': '同名配置已被其他程序使用'}
+            if not enabled:
+                desired = {self.dropin: None, self.presets: None}
+            if desired == old:
+                return self.status()
+            if systemctl('show', '-p', 'LoadState', '--value', SERVICE) == 'not-found' and enabled:
+                return {**self.status(), 'error': '找不到 SteamOS MangoApp 服务'}
+        except (OSError, subprocess.SubprocessError):
+            return {**self.status(), 'error': '无法读取 MangoApp 用户服务或预设'}
+        changed = []
+        try:
+            for path, data in desired.items():
+                write_file(path, data)
+                changed.append(path)
+            self.reload()
+        except (OSError, subprocess.SubprocessError):
+            try:
+                for path in reversed(changed):
+                    write_file(path, old[path])
+                self.reload()
+            except (OSError, subprocess.SubprocessError):
+                return {**self.status(), 'error': 'MangoApp 恢复失败，请检查用户服务'}
+            return {**self.status(), 'error': '应用失败，已恢复原配置'}
+        return self.status()
 
 
 class Plugin:
     def __init__(self):
-        self._touchpad = OpticalTouchpad()
+        self._overlay = OverlaySettings()
         self._lock = asyncio.Lock()
 
-    async def get_optical_touchpad(self):
+    async def get_temperature_overlay(self):
         async with self._lock:
-            return await asyncio.to_thread(self._touchpad.status)
+            return await asyncio.to_thread(self._overlay.status)
 
-    async def set_optical_touchpad(self, enabled):
+    async def set_temperature_overlay(self, enabled):
         async with self._lock:
-            return await asyncio.to_thread(self._touchpad.set_enabled, enabled)
+            return await asyncio.to_thread(self._overlay.change, enabled)
+
+    async def _uninstall(self):
+        await self.set_temperature_overlay(False)

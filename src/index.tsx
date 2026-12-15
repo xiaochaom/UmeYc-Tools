@@ -1,19 +1,25 @@
 import { callable, definePlugin } from "@decky/api";
 import { ButtonItem, PanelSection, PanelSectionRow, ToggleField, quickAccessMenuClasses } from "@decky/ui";
 import { useEffect, useRef, useState } from "react";
-import { FaMousePointer } from "react-icons/fa";
+import { FaThermometerHalf } from "react-icons/fa";
 
-type TouchpadStatus = { enabled: boolean | null; error?: string };
+type OverlayStatus = {
+  enabled: boolean | null;
+  sensors?: { cpu: number | null; gpu: number | null };
+  error?: string;
+};
 
-const getTouchpad = callable<[], TouchpadStatus>("get_optical_touchpad");
-const setTouchpad = callable<[boolean], TouchpadStatus>("set_optical_touchpad");
+const temperature = (value: number | null) => value === null ? "—" : `${value.toFixed(1)} °C`;
 
-function TouchpadPanel() {
-  const [status, setStatus] = useState<TouchpadStatus>({ enabled: null });
+const getOverlay = callable<[], OverlayStatus>("get_temperature_overlay");
+const setOverlay = callable<[boolean], OverlayStatus>("set_temperature_overlay");
+
+function OverlayPanel() {
+  const [status, setStatus] = useState<OverlayStatus>({ enabled: null });
   const [busy, setBusy] = useState(true);
   const pending = useRef(false);
 
-  async function update(action: () => Promise<TouchpadStatus>) {
+  async function update(action: () => Promise<OverlayStatus>) {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
@@ -28,25 +34,32 @@ function TouchpadPanel() {
   }
 
   useEffect(() => {
-    void update(getTouchpad);
+    void update(getOverlay);
   }, []);
 
   return (
-    <PanelSection title="GPD Win 5">
+    <PanelSection title="SteamOS 性能监控">
       <PanelSectionRow>
         <ToggleField
-          label="光学触摸板"
-          description="关闭后仅停用光学触摸板的鼠标输入。"
+          label="CPU 和 GPU 温度"
+          description="在性能覆盖等级 2、3、4 显示温度。关闭后恢复系统预设。"
           checked={status.enabled === true}
           disabled={busy || status.enabled === null}
-          onChange={(enabled) => void update(() => setTouchpad(enabled))}
+          onChange={(enabled) => void update(() => setOverlay(enabled))}
         />
       </PanelSectionRow>
       <PanelSectionRow>
-        <div role="status">{busy ? "正在读取设备状态…" : status.error ?? (status.enabled ? "已开启" : "已关闭")}</div>
+        <div role="status">
+          {busy ? "正在读取监控层设置…" : status.error ?? (status.sensors && (
+            <div style={{ display: "flex", justifyContent: "space-between", fontVariantNumeric: "tabular-nums" }}>
+              <span>CPU {temperature(status.sensors.cpu)}</span>
+              <span>GPU {temperature(status.sensors.gpu)}</span>
+            </div>
+          ))}
+        </div>
       </PanelSectionRow>
       <PanelSectionRow>
-        <ButtonItem disabled={busy} onClick={() => void update(getTouchpad)}>刷新状态</ButtonItem>
+        <ButtonItem disabled={busy} onClick={() => void update(getOverlay)}>刷新读数</ButtonItem>
       </PanelSectionRow>
     </PanelSection>
   );
@@ -55,6 +68,6 @@ function TouchpadPanel() {
 export default definePlugin(() => ({
   name: "UmeYc-Tools",
   titleView: <div className={quickAccessMenuClasses.Title}>UmeYc 工具集</div>,
-  icon: <FaMousePointer />,
-  content: <TouchpadPanel />,
+  icon: <FaThermometerHalf />,
+  content: <OverlayPanel />,
 }));
