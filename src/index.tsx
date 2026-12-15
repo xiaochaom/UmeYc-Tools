@@ -41,8 +41,8 @@ function OverlayPanel() {
     <PanelSection title="SteamOS 性能监控">
       <PanelSectionRow>
         <ToggleField
-          label="CPU 和 GPU 温度"
-          description="在性能覆盖等级 2、3、4 显示温度。关闭后恢复系统预设。"
+          label="温度与功耗"
+          description="2、3、4 档显示双温度和 APU 功耗（TDP）。纯电池放电时，SYS 显示整机功耗估算值。"
           checked={status.enabled === true}
           disabled={busy || status.enabled === null}
           onChange={(enabled) => void update(() => setOverlay(enabled))}

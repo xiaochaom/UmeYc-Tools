@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from main import CPU_READER, POWER_READER, DROPIN, SERVICE, OverlaySettings, make_presets
+from main import CPU_READER, POWER_READER, SYS_READER, TDP_READER, DROPIN, SERVICE, OverlaySettings, make_presets
 
 
 class OverlayTests(unittest.TestCase):
@@ -42,6 +42,33 @@ class OverlayTests(unittest.TestCase):
             metrics.write_bytes(struct.pack('<HBB116xII136x', 264, version, 0, apu, gpu))
             self.assertEqual(subprocess.check_output(['/bin/sh', '-c', command], text=True), expected)
 
+    def test_apu_ppt_power(self):
+        gpu = self.hwmon / 'hwmon7'
+        command = TDP_READER.replace('/sys/class/hwmon', str(self.hwmon))
+        (gpu / 'power1_label').write_text('PPT\n')
+        (gpu / 'power1_average').write_text('7594000\n')
+        (gpu / 'power1_input').write_text('25025000\n')
+        self.assertEqual(subprocess.check_output(['/bin/sh', '-c', command], text=True), '7.6W')
+        (gpu / 'power1_average').unlink()
+        self.assertEqual(subprocess.check_output(['/bin/sh', '-c', command], text=True), '25.0W')
+        (gpu / 'power1_input').unlink()
+        self.assertEqual(subprocess.check_output(['/bin/sh', '-c', command], text=True), '--')
+
+    def test_system_power_only_during_battery_discharge(self):
+        supplies = self.home / 'power_supply'
+        battery = supplies / 'BATT'
+        battery.mkdir(parents=True)
+        (supplies / 'ACAD').mkdir()
+        (supplies / 'ACAD/type').write_text('Mains\n')
+        (battery / 'type').write_text('Battery\n')
+        (battery / 'power_now').write_text('20572000\n')
+        command = SYS_READER.replace('/sys/class/power_supply', str(supplies))
+        for online, state, expected in [(1, 'Charging', '--'), (1, 'Discharging', '--'),
+                                        (0, 'Discharging', '20.6W'), (0, 'Full', '--')]:
+            (supplies / 'ACAD/online').write_text(f'{online}\n')
+            (battery / 'status').write_text(state + '\n')
+            self.assertEqual(subprocess.check_output(['/bin/sh', '-c', command], text=True), expected)
+
     def test_preset_order_and_temperature_source(self):
         config = make_presets()
         self.assertEqual(config.count('[preset '), 3)
@@ -54,6 +81,16 @@ class OverlayTests(unittest.TestCase):
             self.assertIn('cpu_power=0', section)
             self.assertLess(section.index('exec=' + CPU_READER), section.index('exec=' + POWER_READER))
             self.assertLess(section.index('gpu_temp=1'), section.index('gpu_power=1'))
+            start = section.index('vram=1')
+            power = section[start + 1:section.index('battery=1')]
+            if level == 2:
+                self.assertEqual(power, ['exec=printf "TDP "; ' + TDP_READER,
+                                         'exec=printf "SYS "; ' + SYS_READER])
+            else:
+                self.assertEqual(power, [
+                    'custom_text=TDP', 'exec=' + TDP_READER,
+                    'custom_text=SYS', 'exec=' + SYS_READER,
+                ])
             self.assertEqual('horizontal=1' in section, level == 2)
 
     def test_toggle_round_trip_preserves_user_files(self):

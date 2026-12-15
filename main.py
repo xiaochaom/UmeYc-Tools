@@ -1,4 +1,4 @@
-"""User-scoped SteamOS MangoApp temperature presets."""
+"""User-scoped SteamOS MangoApp temperature and power presets."""
 
 import asyncio
 import os
@@ -37,11 +37,55 @@ done
 """.split())
 
 
+# The amdgpu PPT sensor reports package power in microwatts. Use the kernel
+# attribute directly so adding this field doesn't spawn another od process.
+TDP_READER = " ".join("""
+tdp=--;
+for d in /sys/class/hwmon/hwmon*; do
+    [ -r "$d/power1_label" ] || continue;
+    read -r n < "$d/name" && [ "$n" = amdgpu ] || continue;
+    read -r label < "$d/power1_label" && [ "$label" = PPT ] || continue;
+    p="$d/power1_average";
+    [ -r "$p" ] || p="$d/power1_input";
+    [ -r "$p" ] && read -r v < "$p" && [ "$v" -gt 0 ] || continue;
+    w=$(( (v + 50000) / 100000 ));
+    tdp="$((w / 10)).$((w % 10))W";
+    break;
+done;
+printf '%s' "$tdp"
+""".split())
+
+# Estimate system draw only when the battery is the sole power source.
+SYS_READER = " ".join("""
+sys=--; ac=0;
+for d in /sys/class/power_supply/*; do
+    [ -r "$d/online" ] || continue;
+    read -r online < "$d/online" && [ "$online" = 0 ] || ac=1;
+done;
+if [ "$ac" = 0 ]; then
+    for d in /sys/class/power_supply/*; do
+        read -r kind < "$d/type" && [ "$kind" = Battery ] || continue;
+        if [ -r "$d/scope" ]; then read -r scope < "$d/scope" && [ "$scope" = Device ] && continue; fi;
+        read -r state < "$d/status" && [ "$state" = Discharging ] || continue;
+        [ -r "$d/power_now" ] && read -r v < "$d/power_now" && [ "$v" -gt 0 ] || continue;
+        w=$(( (v + 50000) / 100000 ));
+        sys="$((w / 10)).$((w % 10))W";
+        break;
+    done;
+fi;
+printf '%s' "$sys"
+""".split())
+
+
 def make_presets():
     # Native CPU watts are attached to cpu_stats, ahead of the custom sensor.
     cpu = 'cpu_stats=1\ncpu_temp=0\ncpu_power=0\nexec=' + CPU_READER + '\nexec=' + POWER_READER
     gpu = 'gpu_stats=1\ngpu_temp=1\ngpu_power=1'
-    memory = 'ram=1\nvram=1\nbattery=1'
+    # A custom_text label starts a new row in the detailed layouts. Keep its
+    # right-aligned reading in the next cell to avoid clipping the label.
+    power = [('TDP', TDP_READER), ('SYS', SYS_READER)]
+    bar = '\n'.join(f'exec=printf "{label} "; {reader}' for label, reader in power)
+    rows = '\n'.join(f'custom_text={label}\nexec={reader}' for label, reader in power)
     sections = [
         f'''[preset 2]
 horizontal=1
@@ -53,9 +97,12 @@ frame_timing=1
 frametime=0
 {cpu}
 {gpu}
-{memory}
+ram=1
+vram=1
+{bar}
+battery=1
 hud_no_margin=1
-battery_watt=1
+battery_watt=0
 battery_time=1''',
     ]
     for level in (3, 4):
@@ -69,7 +116,10 @@ gpu_mem_clock=1
 gpu_core_clock=1
 {cpu}
 cpu_mhz=1
-{cores}{memory}
+{cores}ram=1
+vram=1
+{rows}
+battery=1
 hdr=1
 fps=1
 frame_timing=1
@@ -183,6 +233,11 @@ class Plugin:
     async def get_temperature_overlay(self):
         async with self._lock:
             return await asyncio.to_thread(self._overlay.status)
+
+    async def _main(self):
+        # Refresh an enabled preset after a Decky plugin upgrade.
+        if (await self.get_temperature_overlay()).get('enabled'):
+            await self.set_temperature_overlay(True)
 
     async def set_temperature_overlay(self, enabled):
         async with self._lock:

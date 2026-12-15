@@ -9,7 +9,7 @@
       "monitoring",
       "mangohud"
     ],
-    "description": "在 SteamOS 性能覆盖等级 2、3、4 中显示 CPU 和 GPU 温度。",
+    "description": "在 SteamOS 性能覆盖等级 2、3、4 中显示 CPU 和 GPU 温度、APU 功耗和电池放电功率。",
     "image": ""
   }
 }
