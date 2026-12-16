@@ -29,6 +29,8 @@ Steam 菜单静止时，Gamescope 可能暂停发送帧数据，监控读数也�
 
 ## Steam 界面卡死保护
 
+通过监测 Steam 界面渲染线程的 CPU 占用来判断卡死，这一思路来自上游仓库 [knosuhor/steam-freeze-watchdog](https://github.com/knosuhor/steam-freeze-watchdog)。
+
 **默认关闭。** 展开 **Steam 界面卡死保护**，打开 **启用卡死保护**，即可同时开启检测和自动恢复。关闭开关会停止用户服务和界面心跳，并保留高级设置。
 
 当 Steam 界面渲染进程的主线程持续高占用，且插件此前收到的可见界面心跳持续中断时，守护服务会重新核对进程身份和心跳。只有能唯一确认目标时，才会强制结束该 `steamwebhelper` 渲染进程，让 Steam 重新加载界面。恢复期间菜单可能暂时消失。
