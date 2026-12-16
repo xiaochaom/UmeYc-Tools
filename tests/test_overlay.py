@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from main import (CPU_BAR, CPU_READER, GPU_BAR, POWER_READER, SYS_READER,
+from main import (CPU_READER, CPU_COMPACT, TIME_READER, POWER_READER,
                   TDP_READER, DROPIN, SERVICE, OverlaySettings, make_presets)
 
 
@@ -34,6 +34,8 @@ class OverlayTests(unittest.TestCase):
         (self.hwmon / 'hwmon4').rename(self.hwmon / 'hwmon9')
         (self.hwmon / 'hwmon9/temp1_input').write_text('56750\n')
         self.assertEqual(subprocess.check_output(['/bin/sh', '-c', command], text=True).strip(), '57°C')
+        compact = CPU_COMPACT.replace('/sys/class/hwmon', str(self.hwmon))
+        self.assertEqual(subprocess.check_output(['/bin/sh', '-c', compact], text=True), '57°')
 
     def test_power_output(self):
         metrics = self.home / 'card0/device/gpu_metrics'
@@ -55,63 +57,78 @@ class OverlayTests(unittest.TestCase):
         (gpu / 'power1_input').unlink()
         self.assertEqual(subprocess.check_output(['/bin/sh', '-c', command], text=True), '--')
 
-    def test_bar_shares_one_power_sample_and_clears_stale_gpu_watts(self):
-        metrics = self.home / 'card0/device/gpu_metrics'
-        metrics.parent.mkdir(parents=True)
-        metrics.write_bytes(struct.pack('<HBB116xII136x', 264, 3, 0, 25025, 12326))
-        (metrics.parent / 'gpu_busy_percent').write_text('7\n')
-        (self.home / 'first').write_text('cpu 10 0 10 80 0 0 0 0 0 0\n')
-        (self.home / 'second').write_text('cpu 12 0 11 177 0 0 0 0 0 0\n')
-        cpu = CPU_BAR.replace('/sys/class/drm', str(self.home)).replace('/sys/class/hwmon', str(self.hwmon))
-        gpu = GPU_BAR.replace('/sys/class/drm', str(self.home)).replace('/sys/class/hwmon', str(self.hwmon))
-        first = cpu.replace('/proc/stat', str(self.home / 'first'))
-        second = cpu.replace('/proc/stat', str(self.home / 'second'))
-        missing = second.replace(str(self.home / 'card'), str(self.home / 'missing/card'))
-        script = '\necho\n'.join([first, second, gpu, missing, gpu])
-        lines = subprocess.check_output(['/bin/sh', '-c', script], text=True).splitlines()
-        self.assertEqual(lines[1:3], ['CPU 3% 53°C 12.7W', 'GPU 7% 49°C 12.3W'])
-        self.assertEqual(lines[-1], 'GPU 7% 49°C --')
-
-    def test_system_power_only_during_battery_discharge(self):
-        supplies = self.home / 'power_supply'
-        battery = supplies / 'BATT'
+    def test_bar_remaining_time_only_on_discharge(self):
+        battery = self.home / 'supplies/BATT'
         battery.mkdir(parents=True)
-        (supplies / 'ACAD').mkdir()
-        (supplies / 'ACAD/type').write_text('Mains\n')
+        command = TIME_READER.replace('/sys/class/power_supply', str(battery.parent))
         (battery / 'type').write_text('Battery\n')
-        (battery / 'power_now').write_text('20572000\n')
-        command = SYS_READER.replace('/sys/class/power_supply', str(supplies))
-        for online, state, expected in [(1, 'Charging', '--'), (1, 'Discharging', '--'),
-                                        (0, 'Discharging', '20.6W'), (0, 'Full', '--')]:
-            (supplies / 'ACAD/online').write_text(f'{online}\n')
+        (battery / 'energy_now').write_text('69200000\n')
+        for state, rate, expected in [('Discharging', 8000000, '08:39'),
+                                      ('Discharging', 0, ''), ('Charging', 8000000, '')]:
             (battery / 'status').write_text(state + '\n')
+            (battery / 'power_now').write_text(str(rate) + '\n')
             self.assertEqual(subprocess.check_output(['/bin/sh', '-c', command], text=True), expected)
+        (battery / 'status').write_text('Discharging\n')
+        (battery / 'power_now').unlink()
+        (battery / 'charge_now').write_text('1100000\n')
+        (battery / 'current_now').write_text('1000000\n')
+        self.assertEqual(subprocess.check_output(['/bin/sh', '-c', command], text=True), '01:06')
 
     def test_preset_order_and_temperature_source(self):
-        config = make_presets()
+        config = make_presets(compact=True)
         self.assertEqual(config.count('[preset '), 3)
         for level in (2, 3, 4):
             section = config.split(f'[preset {level}]\n')[1].split('[preset ')[0].splitlines()
             self.assertIn('legacy_layout=0', section)
             self.assertIn('font_size_secondary=24', section)
             self.assertEqual('hud_compact=1' in section, level == 2)
+            self.assertIn('battery_watt=1', section)
             start = section.index('vram=1')
             power = section[start + 1:section.index('battery=1')]
             if level == 2:
                 self.assertEqual(section[section.index('frametime=0') + 1:section.index('ram=1')],
-                                 ['exec=' + CPU_BAR, 'exec=' + GPU_BAR])
-                self.assertEqual(power, ['exec=printf "TDP "; ' + TDP_READER,
-                                         'exec=printf "SYS "; ' + SYS_READER])
+                                 ['cpu_stats=1', 'cpu_temp=0', 'cpu_power=1', 'exec=' + CPU_COMPACT,
+                                  'gpu_stats=1', 'gpu_temp=1', 'gpu_power=1'])
+                self.assertIn('battery_time=0', section)
+                self.assertLess(section.index('battery=1'), section.index('exec=' + TIME_READER))
+                self.assertEqual(power, ['exec=printf "TDP "; ' + TDP_READER])
             else:
                 self.assertIn('cpu_temp=0', section)
                 self.assertIn('cpu_power=0', section)
                 self.assertLess(section.index('exec=' + CPU_READER), section.index('exec=' + POWER_READER))
                 self.assertLess(section.index('gpu_temp=1'), section.index('gpu_power=1'))
-                self.assertEqual(power, [
-                    'custom_text=TDP', 'exec=' + TDP_READER,
-                    'custom_text=SYS', 'exec=' + SYS_READER,
-                ])
+                self.assertEqual(power, ['custom_text=TDP', 'exec=' + TDP_READER])
             self.assertEqual('horizontal=1' in section, level == 2)
+
+    def test_standard_by_default_and_compact_only_changes_level_two(self):
+        standard, details = make_presets().split('[preset 3]')
+        self.assertIn('hud_compact=0', standard)
+        self.assertIn('exec=' + CPU_READER, standard)
+        self.assertIn('battery_time=1', standard)
+        self.assertNotIn(TIME_READER, standard)
+        self.assertEqual(details, make_presets(True).split('[preset 3]')[1])
+        self.assertNotIn('[preset 1]', standard)
+
+    def test_compact_choice_survives_disable_and_restart(self):
+        self.assertFalse(self.overlay.change(True)['compact'])
+        self.assertTrue(self.overlay.change(True, True)['compact'])
+        self.assertEqual(self.overlay.presets.read_text(), make_presets(True))
+        self.overlay.change(False)
+        restarted = OverlaySettings(self.home, self.hwmon)
+        self.assertTrue(restarted.change(True)['compact'])
+        self.assertEqual(restarted.presets.read_text(), make_presets(True))
+        self.assertFalse(restarted.change(True, False)['compact'])
+        self.assertEqual(restarted.presets.read_text(), make_presets())
+        self.assertNotIn('error', restarted.change(False))
+
+    def test_layout_failure_restores_previous_choice(self):
+        self.overlay.change(True, True)
+        with patch.object(self.overlay, 'reload', side_effect=[OSError(), None]):
+            result = self.overlay.change(True, False)
+        self.assertIn('error', result)
+        self.assertTrue(result['compact'])
+        self.assertEqual(self.overlay.presets.read_text(), make_presets(True))
+        self.assertIn('error', self.overlay.change(True, 'false'))
 
     def test_toggle_round_trip_preserves_user_files(self):
         original = self.home / '.config/MangoHud/presets.conf'

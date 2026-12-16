@@ -7,6 +7,7 @@ import { FoldHeader } from "./FoldHeader";
 
 type OverlayStatus = {
   enabled: boolean | null;
+  compact?: boolean;
   sensors?: { cpu: number | null; gpu: number | null };
   error?: string;
 };
@@ -14,7 +15,7 @@ type OverlayStatus = {
 const temperature = (value: number | null) => value === null ? "—" : `${value.toFixed(1)} °C`;
 
 const getOverlay = callable<[], OverlayStatus>("get_temperature_overlay");
-const setOverlay = callable<[boolean], OverlayStatus>("set_temperature_overlay");
+const setOverlay = callable<[boolean, boolean?], OverlayStatus>("set_temperature_overlay");
 
 function OverlayPanel() {
   const [open, setOpen] = useState(false);
@@ -50,10 +51,19 @@ function OverlayPanel() {
         <PanelSectionRow>
           <ToggleField
             label="温度与功耗"
-            description="2、3、4 档显示双温度和 APU 功耗（TDP）。纯电池放电时，SYS 显示整机功耗估算值。"
+            description="2、3、4 档显示 CPU 和 GPU 温度、APU 功耗及电池信息。"
             checked={status.enabled === true}
             disabled={busy || status.enabled === null}
             onChange={(enabled) => void update(() => setOverlay(enabled))}
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ToggleField
+            label="2 档紧凑模式"
+            description={status.compact ? "紧凑模式 · BAT · 插件估算续航" : "标准模式 · BATT · 系统续航"}
+            checked={status.compact === true}
+            disabled={busy || status.enabled !== true}
+            onChange={(compact) => void update(() => setOverlay(true, compact))}
           />
         </PanelSectionRow>
         <PanelSectionRow>

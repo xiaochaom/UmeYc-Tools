@@ -14,16 +14,16 @@ UmeYc Tools 是一款用于 SteamOS 游戏模式的 Decky 插件。它可以在�
 
 | 档位 | 显示内容 |
 | --- | --- |
-| 2 档 | 单行横栏。CPU 和 GPU 各自的占用率、温度、功耗用空格隔开，类别之间用竖线分隔 |
+| 2 档 | 默认使用标准模式。打开「2 档紧凑模式」可缩短标签和单位，关闭后恢复标准模式。两种布局均保留原生彩色标签 |
 | 3 档 | 详细读数和帧时间图 |
 | 4 档 | 在详细读数基础上增加各 CPU 核心的负载和频率等信息 |
 
-三个档位都在 VRAM 和电池信息之间显示两项功耗。
+三个档位都在 VRAM 后显示 TDP 和电池信息。
 
 - **TDP** 显示 AMD PPT 传感器测得的 APU 实际功耗。功耗上限需要在调度工具中查看。
-- **SYS** 在纯电池供电时用电池放电功率估算整机功耗。插电、充电或缺少有效读数时显示 `--`。
+- **BATT** 显示电量和放电功率。2 档标准模式使用系统续航，紧凑模式显示 **BAT**，由插件计算续航并放在电池右侧，避开 FPS。
 
-性能监控适用于配备 `k10temp` 和 `amdgpu` 温度传感器的 AMD 掌机，已在 GPD Win 5 上验证。CPU 温度直接读取 `k10temp`，解决部分 AMD APU 在 MangoApp 中显示 0°C 的问题。2 档从 `amdgpu` 读取 GPU 温度，3、4 档使用 MangoApp 原生 GPU 温度读数。
+性能监控适用于配备 `k10temp` 和 `amdgpu` 温度传感器的 AMD 掌机，已在 GPD Win 5 上验证。CPU 温度直接读取 `k10temp`，解决部分 AMD APU 在 MangoApp 中显示 0°C 的问题。GPU 温度使用 MangoApp 原生读数。
 
 Steam 菜单静止时，Gamescope 可能暂停发送帧数据，监控读数也会暂时停在上一帧。可以进入持续出帧的游戏确认读数是否刷新。
 
@@ -54,6 +54,7 @@ Steam 菜单静止时，Gamescope 可能暂停发送帧数据，监控读数也�
 插件通过当前用户的 systemd 服务运行。性能监控开关会短暂重启 `gamescope-mangoapp.service`。关闭开关或通过 Decky 卸载插件时，插件会恢复原监控预设。卡死保护使用独立的 `umeyc-steam-guard.service`，自动恢复依赖 Linux 和 Python 的 `pidfd` 支持。
 
 - `~/.config/UmeYc-Tools/presets.conf`
+- `~/.config/UmeYc-Tools/level2-layout` 记录紧凑模式偏好。关闭再开启「温度与功耗」会保留选择。
 - `~/.config/systemd/user/gamescope-mangoapp.service.d/75-umeyc-temperatures.conf`
 - `~/.config/UmeYc-Tools/guard.json` 和 `guard-events.json` 分别保存守护设置与异常记录。
 - `~/.config/systemd/user/umeyc-steam-guard.service` 和 `~/.config/UmeYc-Tools/steam_guard.py` 在开启保护时安装，关闭或卸载时移除。
