@@ -4,7 +4,7 @@
 
 三个档位都在 VRAM 和 BATT 之间显示功耗。TDP 读取 AMD PPT 传感器的 APU 实际功耗。SYS 在纯电池供电时用放电功率估算整机功耗。插电或缺少有效读数时，SYS 显示 `--`。
 
-插件适用于配备 `k10temp` 和 `amdgpu` 温度传感器的 AMD 掌机，已在 GPD Win 5 上验证。CPU 温度直接读取 `k10temp`，解决部分 AMD APU 在 MangoApp 中显示 0°C 的问题。GPU 温度使用 MangoApp 原生读数。
+插件适用于配备 `k10temp` 和 `amdgpu` 温度传感器的 AMD 掌机，已在 GPD Win 5 上验证。CPU 温度直接读取 `k10temp`，解决部分 AMD APU 在 MangoApp 中显示 0°C 的问题。2 档从 `amdgpu` 读取 GPU 温度，CPU 和 GPU 各自的占用率、温度和功耗用空格隔开，类别之间用竖线分隔。3、4 档使用 MangoApp 原生 GPU 温度读数。
 
 开关通过当前用户的 `gamescope-mangoapp.service` 加载专用预设。切换时监控层会短暂重启。设置跨重启生效，关闭开关或通过 Decky 卸载插件时恢复原预设。插件管理以下两个文件。
 

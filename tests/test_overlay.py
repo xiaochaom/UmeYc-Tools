@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from main import CPU_READER, POWER_READER, SYS_READER, TDP_READER, DROPIN, SERVICE, OverlaySettings, make_presets
+from main import (CPU_BAR, CPU_READER, GPU_BAR, POWER_READER, SYS_READER,
+                  TDP_READER, DROPIN, SERVICE, OverlaySettings, make_presets)
 
 
 class OverlayTests(unittest.TestCase):
@@ -54,6 +55,23 @@ class OverlayTests(unittest.TestCase):
         (gpu / 'power1_input').unlink()
         self.assertEqual(subprocess.check_output(['/bin/sh', '-c', command], text=True), '--')
 
+    def test_bar_shares_one_power_sample_and_clears_stale_gpu_watts(self):
+        metrics = self.home / 'card0/device/gpu_metrics'
+        metrics.parent.mkdir(parents=True)
+        metrics.write_bytes(struct.pack('<HBB116xII136x', 264, 3, 0, 25025, 12326))
+        (metrics.parent / 'gpu_busy_percent').write_text('7\n')
+        (self.home / 'first').write_text('cpu 10 0 10 80 0 0 0 0 0 0\n')
+        (self.home / 'second').write_text('cpu 12 0 11 177 0 0 0 0 0 0\n')
+        cpu = CPU_BAR.replace('/sys/class/drm', str(self.home)).replace('/sys/class/hwmon', str(self.hwmon))
+        gpu = GPU_BAR.replace('/sys/class/drm', str(self.home)).replace('/sys/class/hwmon', str(self.hwmon))
+        first = cpu.replace('/proc/stat', str(self.home / 'first'))
+        second = cpu.replace('/proc/stat', str(self.home / 'second'))
+        missing = second.replace(str(self.home / 'card'), str(self.home / 'missing/card'))
+        script = '\necho\n'.join([first, second, gpu, missing, gpu])
+        lines = subprocess.check_output(['/bin/sh', '-c', script], text=True).splitlines()
+        self.assertEqual(lines[1:3], ['CPU 3% 53°C 12.7W', 'GPU 7% 49°C 12.3W'])
+        self.assertEqual(lines[-1], 'GPU 7% 49°C --')
+
     def test_system_power_only_during_battery_discharge(self):
         supplies = self.home / 'power_supply'
         battery = supplies / 'BATT'
@@ -76,17 +94,19 @@ class OverlayTests(unittest.TestCase):
             section = config.split(f'[preset {level}]\n')[1].split('[preset ')[0].splitlines()
             self.assertIn('legacy_layout=0', section)
             self.assertIn('font_size_secondary=24', section)
-            self.assertIn('gpu_temp=1', section)
-            self.assertIn('cpu_temp=0', section)
-            self.assertIn('cpu_power=0', section)
-            self.assertLess(section.index('exec=' + CPU_READER), section.index('exec=' + POWER_READER))
-            self.assertLess(section.index('gpu_temp=1'), section.index('gpu_power=1'))
+            self.assertEqual('hud_compact=1' in section, level == 2)
             start = section.index('vram=1')
             power = section[start + 1:section.index('battery=1')]
             if level == 2:
+                self.assertEqual(section[section.index('frametime=0') + 1:section.index('ram=1')],
+                                 ['exec=' + CPU_BAR, 'exec=' + GPU_BAR])
                 self.assertEqual(power, ['exec=printf "TDP "; ' + TDP_READER,
                                          'exec=printf "SYS "; ' + SYS_READER])
             else:
+                self.assertIn('cpu_temp=0', section)
+                self.assertIn('cpu_power=0', section)
+                self.assertLess(section.index('exec=' + CPU_READER), section.index('exec=' + POWER_READER))
+                self.assertLess(section.index('gpu_temp=1'), section.index('gpu_power=1'))
                 self.assertEqual(power, [
                     'custom_text=TDP', 'exec=' + TDP_READER,
                     'custom_text=SYS', 'exec=' + SYS_READER,
