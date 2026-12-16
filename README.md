@@ -1,12 +1,12 @@
-# UmeYc 工具集
+# UmeYc Tools
 
-UmeYc-Tools 是一款用于 SteamOS 游戏模式的 Decky 插件。它可以在系统性能监控中显示 CPU 和 GPU 温度、功耗，也可以在 Steam 界面卡死时尝试自动恢复。
+UmeYc Tools 是一款用于 SteamOS 游戏模式的 Decky 插件。它可以在系统性能监控中显示 CPU 和 GPU 温度、功耗，也可以在 Steam 界面卡死时尝试自动恢复。
 
 ## 安装与使用
 
 1. 安装 Decky Loader，从发布页下载 `UmeYc-Tools.zip`。[最新版本](https://github.com/xiaochaom/UmeYc-Tools/releases/latest) · [直接下载 ZIP](https://github.com/xiaochaom/UmeYc-Tools/releases/latest/download/UmeYc-Tools.zip)
 2. 在 Decky 设置中开启开发者模式，选择从本地文件安装，直接选中下载的 ZIP。
-3. 打开 **快捷菜单 → Decky → UmeYc 工具集**。点「SteamOS 性能监控」或「Steam 界面卡死保护」展开设置。两项默认收起，标题右侧显示当前状态。收起面板时，已开启的功能会继续运行。
+3. 打开 **快捷菜单 → Decky → UmeYc Tools**。点「SteamOS 性能监控」或「Steam 界面卡死保护」展开设置。两项默认收起，标题右侧显示当前状态。收起面板时，已开启的功能会继续运行。
 
 ## SteamOS 性能监控
 

@@ -35,4 +35,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" \
             out/UmeYc-Tools.zip out/UmeYc-Tools.zip.sha256 \
-            --verify-tag --title "UmeYc-Tools $GITHUB_REF_NAME" --generate-notes
+            --verify-tag --title "UmeYc Tools $GITHUB_REF_NAME" --generate-notes

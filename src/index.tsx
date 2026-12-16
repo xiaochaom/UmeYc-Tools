@@ -78,7 +78,7 @@ export default definePlugin(() => {
   const session = guardSession();
   return {
     name: "UmeYc-Tools",
-    titleView: <div className={quickAccessMenuClasses.Title}>UmeYc 工具集</div>,
+    titleView: <div className={quickAccessMenuClasses.Title}>UmeYc Tools</div>,
     icon: <FaThermometerHalf />,
     content: (
       <PanelSection>
