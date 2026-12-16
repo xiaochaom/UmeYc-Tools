@@ -3,7 +3,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 
 root = Path(__file__).resolve().parents[1]
-files = ("plugin.json", "package.json", "main.py", "dist/index.js")
+files = ("plugin.json", "package.json", "main.py", "dist/index.js", "assets/Lyrics26.otf", "assets/OFL.txt")
 for relative in files:
     if not (root / relative).is_file():
         raise SystemExit(f"Missing {relative}; run pnpm build first")

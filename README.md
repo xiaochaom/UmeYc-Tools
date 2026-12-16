@@ -11,6 +11,10 @@
 - `~/.config/UmeYc-Tools/presets.conf`
 - `~/.config/systemd/user/gamescope-mangoapp.service.d/75-umeyc-temperatures.conf`
 
+1、2 档支持 UmeYc Music 的单行歌词。首次加载时从安装包离线准备 `~/.config/UmeYc-Tools/Lyrics26.otf`，不改变监控开关，也不安装系统字体。重启或升级时校验 SHA-256，已验证的 Win5 原版读数字体和随包字体都直接复用。缓存缺失或不匹配时，仅在包内字体校验通过后原子替换。请勿将个人字体存放到该专用缓存路径。
+
+新安装使用基于 Noto Sans Mono CJK SC 的等宽字体，保留与原版接近的读数字高，不分发 Unispace 字形。授权见 `assets/OFL.txt`。重新生成时在装有 fontTools 的开发机运行 `python3 scripts/build_lyric_font.py 源字体文件 字面索引 assets/Lyrics26.otf`，并同步 `main.py` 中的 `FONT_SHA256`。
+
 ## 开发和打包
 
 ```sh

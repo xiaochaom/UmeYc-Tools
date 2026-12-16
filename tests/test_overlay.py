@@ -1,3 +1,5 @@
+import asyncio
+import hashlib
 import struct
 import subprocess
 import tempfile
@@ -5,11 +7,81 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import main
 from main import (CPU_BAR, CPU_READER, GPU_BAR, POWER_READER, SYS_READER,
                   TDP_READER, DROPIN, SERVICE, OverlaySettings, make_presets)
 
 
 class OverlayTests(unittest.TestCase):
+    @patch('main.pwd.getpwuid')
+    def test_repeated_start_keeps_valid_font(self, user):
+        user.return_value.pw_dir = str(self.home)
+        async def start():
+            plugin = main.Plugin()
+            await plugin._main()
+            return plugin
+
+        plugin = asyncio.run(start())
+        font = self.home / '.config/UmeYc-Tools/Lyrics26.otf'
+        self.assertEqual(hashlib.sha256(font.read_bytes()).hexdigest(), main.FONT_SHA256)
+        self.assertFalse(plugin._overlay.status()['enabled'])
+        before = font.stat()
+        with patch('main.write_file') as write, patch('main.FONT_ASSET', self.home / 'missing'):
+            asyncio.run(start())
+            self.assertEqual(main.lyric_font(), font)
+            write.assert_not_called()
+        after = font.stat()
+        self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns))
+
+    @patch('main.pwd.getpwuid')
+    def test_lyrics_only_font_keeps_shared_size(self, user):
+        user.return_value.pw_dir = str(self.home)
+        font = self.home / '.config/UmeYc-Tools/Lyrics26.otf'
+        font.parent.mkdir(parents=True, exist_ok=True)
+        font.write_bytes(b'font')
+        bar, details = make_presets().split('[preset 3]')
+        self.assertEqual(bar.count(f'font_file={font}\n'), 2)
+        self.assertEqual(bar.count('font_size_secondary=24\n'), 2)
+        self.assertNotIn('font_size=', bar)
+        self.assertNotIn('Lyrics26.otf', details)
+
+    def test_corrupt_font_is_repaired_only_from_verified_asset(self):
+        target = self.home / 'Lyrics26.otf'
+        target.write_bytes(b'truncated')
+        with patch('main.FONT_ASSET', target):
+            self.assertIsNone(main.lyric_font(self.home))
+            self.assertEqual(target.read_bytes(), b'truncated')
+        self.assertEqual(main.lyric_font(self.home), target)
+        self.assertEqual(target.read_bytes(), main.FONT_ASSET.read_bytes())
+
+    def test_font_symlink_is_untouched(self):
+        target = self.home / 'Lyrics26.otf'
+        target.symlink_to(self.home / 'external')
+        self.assertIsNone(main.lyric_font(self.home))
+        self.assertTrue(target.is_symlink())
+
+    @patch('main.lyric_font', return_value=Path('/fonts/cjk.ttc'))
+    def test_first_two_levels_read_lyrics_as_data(self, _font):
+        bar, details = make_presets().split('[preset 3]')
+        first, second = bar.split('[preset 2]')
+        self.assertIn('[preset 1]', first)
+        self.assertNotIn('battery=1', first)
+        for section in (first, second):
+            self.assertIn('font_file=/fonts/cjk.ttc', section)
+            self.assertIn('fps=1', section)
+            self.assertIn('fps_sampling_period=200', section)
+            self.assertEqual(section.count('umeyc-music-line'), 1)
+        self.assertNotIn('umeyc-music-line', details)
+        reader = bar.strip().splitlines()[-1].removeprefix('exec=')
+        with tempfile.TemporaryDirectory() as directory:
+            def sample():
+                return subprocess.check_output(['/bin/sh', '-c', reader], text=True,
+                                               env={'XDG_RUNTIME_DIR': directory})
+            self.assertEqual(sample(), '')
+            text = '测试 100% $(echo hello)'
+            (Path(directory) / 'umeyc-music-line').write_text(text + '\n')
+            self.assertEqual(sample(), text)
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -87,7 +159,8 @@ class OverlayTests(unittest.TestCase):
             (battery / 'status').write_text(state + '\n')
             self.assertEqual(subprocess.check_output(['/bin/sh', '-c', command], text=True), expected)
 
-    def test_preset_order_and_temperature_source(self):
+    @patch('main.lyric_font', return_value=None)
+    def test_preset_order_and_temperature_source(self, _font):
         config = make_presets()
         self.assertEqual(config.count('[preset '), 3)
         for level in (2, 3, 4):
@@ -121,7 +194,7 @@ class OverlayTests(unittest.TestCase):
             file.write_text('personal settings')
         self.assertTrue(self.overlay.change(True)['enabled'])
         self.assertEqual(self.overlay.dropin.read_text(), DROPIN)
-        self.assertEqual(self.overlay.presets.read_text(), make_presets())
+        self.assertEqual(self.overlay.presets.read_text(), make_presets(self.overlay.presets.parent))
         self.systemctl.assert_any_call('restart', SERVICE)
         self.systemctl.reset_mock()
         self.overlay.change(True)

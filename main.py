@@ -1,6 +1,7 @@
 """User-scoped SteamOS MangoApp temperature and power presets."""
 
 import asyncio
+import hashlib
 import os
 from pathlib import Path
 import pwd
@@ -10,6 +11,7 @@ import tempfile
 SERVICE = 'gamescope-mangoapp.service'
 DROPIN = '[Service]\nEnvironment=MANGOHUD_PRESETSFILE=%h/.config/UmeYc-Tools/presets.conf\n'
 HEADER = '# Managed by UmeYc-Tools\n'
+LYRIC_READER = 'file="$XDG_RUNTIME_DIR/umeyc-music-line"; if [ -f "$file" ] && IFS= read -r line < "$file"; then printf "%s" "$line"; fi'
 # MangoApp runs this fixed command in its existing shell. Resolve hwmon by name
 # on each sample because the kernel may renumber sensors after sleep.
 def temperature_reader(sensor):
@@ -120,7 +122,48 @@ printf '%s' "$sys"
 """.split())
 
 
-def make_presets():
+FONT_ASSET = Path(__file__).resolve().parent / 'assets/Lyrics26.otf'
+FONT_SHA256 = '532a95d0b54285c6ddc919449e9ec361df363e712247c5096c0d4b41914c42e3'
+WIN5_FONT_SHA256 = '898ee777dabc1e028f903ba8ecb845825a4918dd10ec1cd969580e2cb5c9e904'
+
+
+def lyric_font(directory=None):
+    try:
+        if directory is None:
+            directory = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.config/UmeYc-Tools'
+        target = directory / 'Lyrics26.otf'
+        if directory.is_symlink() or target.is_symlink():
+            return None
+        if target.is_file() and target.stat().st_size <= 10 * 1024 * 1024:
+            digest = hashlib.sha256(target.read_bytes()).hexdigest()
+            if digest in (WIN5_FONT_SHA256, FONT_SHA256):
+                return target
+        data = FONT_ASSET.read_bytes()
+        if hashlib.sha256(data).hexdigest() != FONT_SHA256:
+            return None
+        write_file(target, data)
+        return target
+    except (OSError, KeyError):
+        return None
+
+
+def with_lyrics(presets, directory=None):
+    font = lyric_font(directory)
+    if not font:
+        return presets
+    typography = f'font_file={font}\nfont_glyph_ranges=chinese\nfps_sampling_period=200\n'
+    first = (f'[preset 1]\nhorizontal=1\nlegacy_layout=0\nfont_size_secondary=24\n'
+             f'{typography}table_columns=3\nfps=1\nframetime=0\nhud_no_margin=1\n'
+             f'exec={LYRIC_READER}\n\n')
+    prefix, second = presets.split('[preset 2]\n', 1)
+    bar, details = second.split('[preset 3]', 1)
+    if 'umeyc-music-line' in bar:
+        return presets
+    return (prefix + first + '[preset 2]\n' + typography + bar.rstrip() +
+            f'\nexec={LYRIC_READER}\n\n[preset 3]' + details)
+
+
+def make_presets(directory=None):
     # Native CPU watts are attached to cpu_stats, ahead of the custom sensor.
     cpu = 'cpu_stats=1\ncpu_temp=0\ncpu_power=0\nexec=' + CPU_READER + '\nexec=' + POWER_READER
     # A custom_text label starts a new row in the detailed layouts. Keep its
@@ -169,7 +212,7 @@ hdr=1
 fps=1
 frame_timing=1
 {details}''')
-    return HEADER + '\n\n'.join(sections) + '\n'
+    return with_lyrics(HEADER + '\n\n'.join(sections) + '\n', directory)
 
 
 def read_sensors(hwmon):
@@ -235,7 +278,8 @@ class OverlaySettings:
             return {**self.status(), 'error': '无效的开关状态'}
         if enabled and None in read_sensors(self.hwmon).values():
             return {**self.status(), 'error': '需要可用的 k10temp 和 amdgpu 温度传感器'}
-        desired = {self.presets: make_presets().encode(), self.dropin: DROPIN.encode()}
+        desired = {self.presets: make_presets(self.presets.parent).encode() if enabled else None,
+                   self.dropin: DROPIN.encode() if enabled else None}
         old = {}
         try:
             for path in desired:
@@ -283,6 +327,9 @@ class Plugin:
         # Refresh an enabled preset after a Decky plugin upgrade.
         if (await self.get_temperature_overlay()).get('enabled'):
             await self.set_temperature_overlay(True)
+        else:
+            async with self._lock:
+                await asyncio.to_thread(lyric_font, self._overlay.presets.parent)
 
     async def set_temperature_overlay(self, enabled):
         async with self._lock:
