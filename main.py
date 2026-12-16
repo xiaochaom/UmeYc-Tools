@@ -1,11 +1,16 @@
 """User-scoped SteamOS MangoApp temperature and power presets."""
 
 import asyncio
+import importlib.util
 import os
 from pathlib import Path
 import pwd
 import subprocess
 import tempfile
+
+_guard_spec = importlib.util.spec_from_file_location('umeyc_guard', Path(__file__).with_name('steam_guard.py'))
+guard = importlib.util.module_from_spec(_guard_spec)
+_guard_spec.loader.exec_module(guard)
 
 SERVICE = 'gamescope-mangoapp.service'
 DROPIN = '[Service]\nEnvironment=MANGOHUD_PRESETSFILE=%h/.config/UmeYc-Tools/presets.conf\n'
@@ -270,16 +275,139 @@ class OverlaySettings:
         return self.status()
 
 
+GUARD_SERVICE = 'umeyc-steam-guard.service'
+GUARD_UNIT = HEADER + '''[Unit]
+Description=UmeYc Steam UI guard
+After=graphical-session.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -I -B %h/.config/UmeYc-Tools/steam_guard.py
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target
+'''
+
+
+class GuardSettings:
+    def __init__(self, home=None, runtime=None):
+        config = (home or Path(pwd.getpwuid(os.getuid()).pw_dir)) / '.config'
+        self.unit = config / 'systemd/user' / GUARD_SERVICE
+        self.directory = config / 'UmeYc-Tools'
+        self.settings = self.directory / 'guard.json'
+        self.script = self.directory / 'steam_guard.py'
+        self.runtime = (runtime or Path(f'/run/user/{os.getuid()}')) / 'umeyc-guard'
+        self.history = self.directory / 'guard-events.json'
+        self.paused = self.directory / 'guard-paused'
+
+    def config(self):
+        value = guard.read_json(self.settings, {})
+        # A legacy monitor-only selection did not authorize automatic recovery.
+        if 'recover' in value:
+            recover = value.pop('recover')
+            value['enabled'] = value.get('enabled') is True and recover is True
+        return value if guard.valid_config(value) else guard.DEFAULT.copy()
+
+    def startup(self):
+        if self.config()['enabled'] or 'recover' in guard.read_json(self.settings, {}):
+            self.change({}, startup=True)
+
+    def status(self):
+        cfg = self.config()
+        status = guard.read_json(self.runtime / 'status', {}) if cfg['enabled'] else {}
+        paused = cfg['enabled'] and self.paused.exists()
+        active = cfg['enabled'] and 0 <= guard.clock() - status.get('time', -100) < 10
+        return {'config': cfg, 'active': active, 'paused': paused,
+                'state': status['state'] if active else ('等待服务启动' if cfg['enabled'] else '已关闭'),
+                'count': status.get('count', 0) if active else 0,
+                'events': guard.read_json(self.history, [])[-10:][::-1]}
+
+    def heartbeat(self, visible):
+        if type(visible) is not bool or not self.config()['enabled']:
+            return False
+        guard.save(self.runtime / 'heartbeat', {'time': guard.clock(), 'visible': visible})
+        return True
+
+    def disarm(self):
+        for name in ('backend', 'heartbeat'):
+            (self.runtime / name).unlink(missing_ok=True)
+
+    def change(self, patch, startup=False):
+        old = self.config()
+        if not isinstance(patch, dict):
+            return {**self.status(), 'error': '设置格式无效'}
+        cfg = {**old, **patch}
+        if not guard.valid_config(cfg):
+            return {**self.status(), 'error': '请检查守护设置范围'}
+        try:
+            if self.unit.is_symlink() or (self.unit.exists() and not self.unit.read_text().startswith(HEADER)):
+                return {**self.status(), 'error': '同名用户服务已被占用'}
+            if not cfg['enabled']:
+                self.disarm()
+                guard.save(self.settings, cfg)
+                if self.unit.exists():
+                    systemctl('disable', '--now', GUARD_SERVICE)
+                    self.unit.unlink()
+                    systemctl('daemon-reload')
+                self.script.unlink(missing_ok=True)
+                (self.runtime / 'status').unlink(missing_ok=True)
+                self.paused.unlink(missing_ok=True)
+            else:
+                if startup or not old['enabled'] or not self.unit.exists():
+                    self.disarm()
+                    write_file(self.script, Path(guard.__file__).read_bytes())
+                    write_file(self.unit, GUARD_UNIT.encode())
+                    systemctl('daemon-reload')
+                    guard.save(self.settings, cfg)
+                    systemctl('enable', GUARD_SERVICE)
+                    systemctl('restart', GUARD_SERVICE)
+                    systemctl('is-active', GUARD_SERVICE)
+                elif cfg != old:
+                    guard.save(self.settings, cfg)
+                guard.save(self.runtime / 'backend', {'pid': os.getpid()})
+            return self.status()
+        except (OSError, subprocess.SubprocessError):
+            self.disarm()
+            if cfg['enabled'] and not old['enabled']:
+                guard.save(self.settings, old)
+                if self.unit.exists():
+                    try:
+                        systemctl('disable', '--now', GUARD_SERVICE)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+            return {**self.status(), 'error': '守护服务配置失败，请检查用户服务后重试'}
+
+
 class Plugin:
     def __init__(self):
         self._overlay = OverlaySettings()
         self._lock = asyncio.Lock()
+        self._guard = GuardSettings()
+        self._guard_lock = asyncio.Lock()
+
+    async def get_guard(self):
+        async with self._guard_lock:
+            return await asyncio.to_thread(self._guard.status)
+
+    async def set_guard(self, patch):
+        async with self._guard_lock:
+            return await asyncio.to_thread(self._guard.change, patch)
+
+    async def guard_heartbeat(self, visible):
+        async with self._guard_lock:
+            return await asyncio.to_thread(self._guard.heartbeat, visible)
 
     async def get_temperature_overlay(self):
         async with self._lock:
             return await asyncio.to_thread(self._overlay.status)
 
     async def _main(self):
+        async with self._guard_lock:
+            await asyncio.to_thread(self._guard.startup)
         # Refresh an enabled preset after a Decky plugin upgrade.
         if (await self.get_temperature_overlay()).get('enabled'):
             await self.set_temperature_overlay(True)
@@ -288,5 +416,10 @@ class Plugin:
         async with self._lock:
             return await asyncio.to_thread(self._overlay.change, enabled)
 
+    async def _unload(self):
+        async with self._guard_lock:
+            self._guard.disarm()
+
     async def _uninstall(self):
+        await self.set_guard({'enabled': False})
         await self.set_temperature_overlay(False)

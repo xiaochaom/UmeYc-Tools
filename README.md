@@ -1,15 +1,60 @@
 # UmeYc 工具集
 
-在 SteamOS 游戏模式中打开 **Decky → UmeYc 工具集 → 温度与功耗**，再从快捷菜单的「性能」页选择性能覆盖等级。2 档使用横栏，3 档展示详细数据，4 档还显示各个 CPU 核心的负载和频率。点「刷新读数」可查看当前传感器温度。
+UmeYc-Tools 是一款用于 SteamOS 游戏模式的 Decky 插件。它可以在系统性能监控中显示 CPU 和 GPU 温度、功耗，也可以在 Steam 界面卡死时尝试自动恢复。
 
-三个档位都在 VRAM 和 BATT 之间显示功耗。TDP 读取 AMD PPT 传感器的 APU 实际功耗。SYS 在纯电池供电时用放电功率估算整机功耗。插电或缺少有效读数时，SYS 显示 `--`。
+## 安装与使用
 
-插件适用于配备 `k10temp` 和 `amdgpu` 温度传感器的 AMD 掌机，已在 GPD Win 5 上验证。CPU 温度直接读取 `k10temp`，解决部分 AMD APU 在 MangoApp 中显示 0°C 的问题。2 档从 `amdgpu` 读取 GPU 温度，CPU 和 GPU 各自的占用率、温度和功耗用空格隔开，类别之间用竖线分隔。3、4 档使用 MangoApp 原生 GPU 温度读数。
+1. 安装 Decky Loader，从发布页下载 `UmeYc-Tools.zip`。[最新版本](https://github.com/xiaochaom/UmeYc-Tools/releases/latest) · [直接下载 ZIP](https://github.com/xiaochaom/UmeYc-Tools/releases/latest/download/UmeYc-Tools.zip)
+2. 在 Decky 设置中开启开发者模式，选择从本地文件安装，直接选中下载的 ZIP。
+3. 打开 **快捷菜单 → Decky → UmeYc 工具集**。点「SteamOS 性能监控」或「Steam 界面卡死保护」展开设置。两项默认收起，标题右侧显示当前状态。收起面板时，已开启的功能会继续运行。
 
-开关通过当前用户的 `gamescope-mangoapp.service` 加载专用预设。切换时监控层会短暂重启。设置跨重启生效，关闭开关或通过 Decky 卸载插件时恢复原预设。插件管理以下两个文件。
+## SteamOS 性能监控
+
+展开 **SteamOS 性能监控**，打开 **温度与功耗**，再到快捷菜单的「性能」页选择性能覆盖等级。点「刷新读数」可在插件面板查看当前 CPU 和 GPU 温度。
+
+| 档位 | 显示内容 |
+| --- | --- |
+| 2 档 | 单行横栏。CPU 和 GPU 各自的占用率、温度、功耗用空格隔开，类别之间用竖线分隔 |
+| 3 档 | 详细读数和帧时间图 |
+| 4 档 | 在详细读数基础上增加各 CPU 核心的负载和频率等信息 |
+
+三个档位都在 VRAM 和电池信息之间显示两项功耗。
+
+- **TDP** 显示 AMD PPT 传感器测得的 APU 实际功耗。功耗上限需要在调度工具中查看。
+- **SYS** 在纯电池供电时用电池放电功率估算整机功耗。插电、充电或缺少有效读数时显示 `--`。
+
+性能监控适用于配备 `k10temp` 和 `amdgpu` 温度传感器的 AMD 掌机，已在 GPD Win 5 上验证。CPU 温度直接读取 `k10temp`，解决部分 AMD APU 在 MangoApp 中显示 0°C 的问题。2 档从 `amdgpu` 读取 GPU 温度，3、4 档使用 MangoApp 原生 GPU 温度读数。
+
+Steam 菜单静止时，Gamescope 可能暂停发送帧数据，监控读数也会暂时停在上一帧。可以进入持续出帧的游戏确认读数是否刷新。
+
+## Steam 界面卡死保护
+
+**默认关闭。** 展开 **Steam 界面卡死保护**，打开 **启用卡死保护**，即可同时开启检测和自动恢复。关闭开关会停止用户服务和界面心跳，并保留高级设置。
+
+当 Steam 界面渲染进程的主线程持续高占用，且插件此前收到的可见界面心跳持续中断时，守护服务会重新核对进程身份和心跳。只有能唯一确认目标时，才会强制结束该 `steamwebhelper` 渲染进程，让 Steam 重新加载界面。恢复期间菜单可能暂时消失。
+
+在 **高级设置** 中可以调整以下参数。
+
+| 设置 | 默认值 | 可调范围 |
+| --- | --- | --- |
+| 卡死判定时间 | 10 秒 | 5–30 秒 |
+| 单核占用阈值 | 90% | 70%–100% |
+| 恢复冷却时间 | 5 分钟 | 1–15 分钟 |
+
+判定时间指异常需要持续的时长。采样、复核和 Steam 重新加载界面还需要额外时间。该功能针对渲染线程持续高负载的卡死，整机死机、GPU 驱动挂起和低负载死锁超出检测范围。
+
+服务启动后有 60 秒保护期，检测到唤醒造成的采样中断或渲染进程变化后有 30 秒保护期。30 分钟内最多尝试恢复 3 次。如果尝试恢复后 60 秒内仍无法确认新进程和界面心跳，自动恢复会暂停。可在 **最近异常记录** 查看最近 10 条事件，关闭后重新开启卡死保护可解除暂停。
+
+从旧版双开关配置升级时，只有原先同时开启保护和自动恢复的用户会继续启用保护。原先选择「仅记录」的用户升级后可手动开启。
+
+## 用户服务与配置
+
+插件通过当前用户的 systemd 服务运行。性能监控开关会短暂重启 `gamescope-mangoapp.service`。关闭开关或通过 Decky 卸载插件时，插件会恢复原监控预设。卡死保护使用独立的 `umeyc-steam-guard.service`，自动恢复依赖 Linux 和 Python 的 `pidfd` 支持。
 
 - `~/.config/UmeYc-Tools/presets.conf`
 - `~/.config/systemd/user/gamescope-mangoapp.service.d/75-umeyc-temperatures.conf`
+- `~/.config/UmeYc-Tools/guard.json` 和 `guard-events.json` 分别保存守护设置与异常记录。
+- `~/.config/systemd/user/umeyc-steam-guard.service` 和 `~/.config/UmeYc-Tools/steam_guard.py` 在开启保护时安装，关闭或卸载时移除。
 
 ## 开发和打包
 
