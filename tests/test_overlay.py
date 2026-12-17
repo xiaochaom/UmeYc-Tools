@@ -80,6 +80,7 @@ class OverlayTests(unittest.TestCase):
         for level in (2, 3, 4):
             section = config.split(f'[preset {level}]\n')[1].split('[preset ')[0].splitlines()
             self.assertIn('legacy_layout=0', section)
+            self.assertIn('font_size=24', section)
             self.assertIn('font_size_secondary=24', section)
             self.assertEqual('hud_compact=1' in section, level == 2)
             self.assertIn('battery_watt=1', section)
@@ -129,6 +130,37 @@ class OverlayTests(unittest.TestCase):
         self.assertTrue(result['compact'])
         self.assertEqual(self.overlay.presets.read_text(), make_presets(True))
         self.assertIn('error', self.overlay.change(True, 'false'))
+
+    def test_font_size_applies_to_all_presets_and_survives_layout_and_restart(self):
+        self.assertEqual(self.overlay.status()['font_size'], 24)
+        for size in (16, 27, 32):
+            self.assertEqual(self.overlay.change(True, None, size)['font_size'], size)
+            for section in self.overlay.presets.read_text().split('[preset ')[1:]:
+                self.assertIn(f'font_size={size}', section.splitlines())
+                self.assertIn(f'font_size_secondary={size}', section.splitlines())
+        self.overlay.change(True, True)
+        self.overlay.change(False)
+        restarted = OverlaySettings(self.home, self.hwmon)
+        self.assertEqual(restarted.change(True)['font_size'], 32)
+        self.assertEqual(restarted.presets.read_text(), make_presets(True, 32))
+        self.systemctl.reset_mock()
+        restarted.change(True, None, 32)
+        self.systemctl.assert_not_called()
+        self.assertEqual(restarted.change(True, None, 24)['font_size'], 24)
+        self.assertEqual(restarted.presets.read_text(), make_presets(True))
+        self.assertFalse(restarted.font.exists())
+
+    def test_invalid_font_size_and_failed_reload_preserve_previous_size(self):
+        self.overlay.change(True, True, 26)
+        self.systemctl.reset_mock()
+        for size in (15, 33, False, 22.5, '24'):
+            self.assertIn('error', self.overlay.change(True, None, size))
+        self.systemctl.assert_not_called()
+        with patch.object(self.overlay, 'reload', side_effect=[OSError(), None]):
+            result = self.overlay.change(True, None, 28)
+        self.assertIn('error', result)
+        self.assertEqual(result['font_size'], 26)
+        self.assertEqual(self.overlay.presets.read_text(), make_presets(True, 26))
 
     def test_toggle_round_trip_preserves_user_files(self):
         original = self.home / '.config/MangoHud/presets.conf'

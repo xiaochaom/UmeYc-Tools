@@ -15,6 +15,18 @@ _guard_spec.loader.exec_module(guard)
 SERVICE = 'gamescope-mangoapp.service'
 DROPIN = '[Service]\nEnvironment=MANGOHUD_PRESETSFILE=%h/.config/UmeYc-Tools/presets.conf\n'
 HEADER = '# Managed by UmeYc-Tools\n'
+DEFAULT_FONT_SIZE = 24
+FONT_SIZES = range(16, 33)
+
+
+def saved_font_size(data):
+    if data is None:
+        return DEFAULT_FONT_SIZE
+    if len(data) == 3 and data.endswith(b'\n') and data[:2].isdigit() and int(data) in FONT_SIZES:
+        return int(data)
+    return None
+
+
 # MangoApp runs this fixed command in its existing shell. Resolve hwmon by name
 # on each sample because the kernel may renumber sensors after sleep.
 def temperature_reader(sensor, unit='°C'):
@@ -86,7 +98,8 @@ done
 """.split())
 
 
-def make_presets(compact=False):
+def make_presets(compact=False, font_size=DEFAULT_FONT_SIZE):
+    fonts = f'font_size={font_size}\nfont_size_secondary={font_size}'
     remaining = 'battery_time=0\nexec=' + TIME_READER if compact else 'battery_time=1'
     # Native CPU watts are attached to cpu_stats, ahead of the custom sensor.
     cpu = 'cpu_stats=1\ncpu_temp=0\ncpu_power=0\nexec=' + CPU_READER + '\nexec=' + POWER_READER
@@ -95,7 +108,7 @@ def make_presets(compact=False):
 horizontal=1
 hud_compact={int(compact)}
 legacy_layout=0
-font_size_secondary=24
+{fonts}
 table_columns=20
 fps=1
 frame_timing=1
@@ -120,7 +133,7 @@ hud_no_margin=1''',
         details = 'network=1\nrefresh_rate=1\nframe_timing_detailed=1\ndebug=1' if level == 4 else 'debug=0'
         sections.append(f'''[preset {level}]
 legacy_layout=0
-font_size_secondary=24
+{fonts}
 gpu_stats=1
 gpu_temp=1
 gpu_power=1
@@ -184,6 +197,7 @@ class OverlaySettings:
         config = (home or Path(pwd.getpwuid(os.getuid()).pw_dir)) / '.config'
         self.presets = config / 'UmeYc-Tools/presets.conf'
         self.layout = self.presets.with_name('level2-layout')
+        self.font = self.presets.with_name('font-size')
         self.dropin = config / 'systemd/user' / (SERVICE + '.d') / '75-umeyc-temperatures.conf'
         self.hwmon = hwmon
 
@@ -191,7 +205,9 @@ class OverlaySettings:
         try:
             enabled = self.dropin.exists() and self.dropin.read_text() == DROPIN
             compact = self.layout.exists() and self.layout.read_bytes() == b'compact\n'
-            return {'enabled': enabled, 'compact': compact, 'sensors': read_sensors(self.hwmon)}
+            data = self.font.read_bytes() if not self.font.is_symlink() and self.font.exists() else None
+            return {'enabled': enabled, 'compact': compact, 'font_size': saved_font_size(data) or DEFAULT_FONT_SIZE,
+                    'sensors': read_sensors(self.hwmon)}
         except OSError:
             return {'enabled': None, 'error': '无法读取监控层配置'}
 
@@ -201,14 +217,17 @@ class OverlaySettings:
             systemctl('restart', SERVICE)
             systemctl('is-active', SERVICE)
 
-    def change(self, enabled, compact=None):
+    def change(self, enabled, compact=None, font_size=None):
         if type(enabled) is not bool or (compact is not None and type(compact) is not bool):
             return {**self.status(), 'error': '无效的开关状态'}
+        if font_size is not None and (type(font_size) is not int or font_size not in FONT_SIZES):
+            return {**self.status(), 'error': '字号需为 16–32 px 的整数'}
         if enabled and None in read_sensors(self.hwmon).values():
             return {**self.status(), 'error': '需要可用的 k10temp 和 amdgpu 温度传感器'}
         desired = {self.presets: None, self.dropin: None}
         if enabled:
             desired[self.layout] = None
+            desired[self.font] = None
         old = {}
         try:
             for path in desired:
@@ -223,8 +242,15 @@ class OverlaySettings:
                     return {**self.status(), 'error': '布局配置文件已被其他程序使用'}
                 if compact is None:
                     compact = old[self.layout] is not None
+                previous_size = saved_font_size(old[self.font])
+                if previous_size is None:
+                    return {**self.status(), 'error': '字号配置文件已被其他程序使用'}
+                if font_size is None:
+                    font_size = previous_size
                 desired[self.layout] = b'compact\n' if compact else None
-                desired[self.presets] = make_presets(compact).encode()
+                if font_size != DEFAULT_FONT_SIZE:
+                    desired[self.font] = f'{font_size}\n'.encode()
+                desired[self.presets] = make_presets(compact, font_size).encode()
                 desired[self.dropin] = DROPIN.encode()
             if desired == old:
                 return self.status()
@@ -388,9 +414,9 @@ class Plugin:
         if (await self.get_temperature_overlay()).get('enabled'):
             await self.set_temperature_overlay(True)
 
-    async def set_temperature_overlay(self, enabled, compact=None):
+    async def set_temperature_overlay(self, enabled, compact=None, font_size=None):
         async with self._lock:
-            return await asyncio.to_thread(self._overlay.change, enabled, compact)
+            return await asyncio.to_thread(self._overlay.change, enabled, compact, font_size)
 
     async def _unload(self):
         async with self._guard_lock:

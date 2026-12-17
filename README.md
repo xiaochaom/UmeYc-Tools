@@ -12,6 +12,8 @@ UmeYc Tools 是一款用于 SteamOS 游戏模式的 Decky 插件。它可以在�
 
 展开 **SteamOS 性能监控**，打开 **温度与功耗**，再到快捷菜单的「性能」页选择性能覆盖等级。点「刷新读数」可在插件面板查看当前 CPU 和 GPU 温度。
 
+用 **性能栏字号** 滑块调整 2、3、4 档的文字、读数和单位大小。范围为 16–32 px，每格 1 px，默认 24 px。停止调整 600 毫秒后自动保存并应用，监控栏会短暂重启。切换紧凑模式或重启掌机后会保留字号。
+
 | 档位 | 显示内容 |
 | --- | --- |
 | 2 档 | 默认使用标准模式。打开「2 档紧凑模式」可缩短标签和单位，关闭后恢复标准模式。两种布局均保留原生彩色标签 |
@@ -55,6 +57,7 @@ Steam 菜单静止时，Gamescope 可能暂停发送帧数据，监控读数也�
 
 - `~/.config/UmeYc-Tools/presets.conf`
 - `~/.config/UmeYc-Tools/level2-layout` 记录紧凑模式偏好。关闭再开启「温度与功耗」会保留选择。
+- `~/.config/UmeYc-Tools/font-size` 记录自定义字号。恢复默认值时会移除此文件。
 - `~/.config/systemd/user/gamescope-mangoapp.service.d/75-umeyc-temperatures.conf`
 - `~/.config/UmeYc-Tools/guard.json` 和 `guard-events.json` 分别保存守护设置与异常记录。
 - `~/.config/systemd/user/umeyc-steam-guard.service` 和 `~/.config/UmeYc-Tools/steam_guard.py` 在开启保护时安装，关闭或卸载时移除。
