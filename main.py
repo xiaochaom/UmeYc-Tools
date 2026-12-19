@@ -7,10 +7,15 @@ from pathlib import Path
 import pwd
 import subprocess
 import tempfile
+import time
 
 _guard_spec = importlib.util.spec_from_file_location('umeyc_guard', Path(__file__).with_name('steam_guard.py'))
 guard = importlib.util.module_from_spec(_guard_spec)
 _guard_spec.loader.exec_module(guard)
+
+_shortcut_spec = importlib.util.spec_from_file_location('umeyc_game_shortcut', Path(__file__).with_name('game_shortcut.py'))
+game_shortcut = importlib.util.module_from_spec(_shortcut_spec)
+_shortcut_spec.loader.exec_module(game_shortcut)
 
 SERVICE = 'gamescope-mangoapp.service'
 DROPIN = '[Service]\nEnvironment=MANGOHUD_PRESETSFILE=%h/.config/UmeYc-Tools/presets.conf\n'
@@ -390,6 +395,62 @@ class Plugin:
         self._lock = asyncio.Lock()
         self._guard = GuardSettings()
         self._guard_lock = asyncio.Lock()
+        self._shortcut_file = self._guard.directory / 'game-shortcut.json'
+        self._shortcut = game_shortcut.GameShortcut(os.getuid(), guard.clock)
+        self._shortcut_lock = asyncio.Lock()
+        self._shortcut_task = None
+        self._win5_lease = Path(f'/run/user/{os.getuid()}/umeyc-win5-menu')
+        self._win5_lease_at = 0
+
+    def _refresh_win5_lease(self):
+        now = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+        if now < self._win5_lease_at:
+            return
+        try:
+            guard.save(self._win5_lease, now)
+        except OSError:
+            return
+        self._win5_lease_at = now + 500_000_000
+
+    async def _watch_game_shortcut(self):
+        while True:
+            async with self._shortcut_lock:
+                if self._shortcut.button == 'win5_menu':
+                    self._refresh_win5_lease()
+                await asyncio.to_thread(self._shortcut.poll)
+            await asyncio.sleep(0.1)
+
+    def _apply_game_shortcut(self, button):
+        if button == self._shortcut.button:
+            return
+        if self._shortcut.button == 'win5_menu':
+            try:
+                self._win5_lease.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self._win5_lease_at = 0
+        self._shortcut.set_button(button)
+        if button == 'off':
+            if self._shortcut_task:
+                self._shortcut_task.cancel()
+                self._shortcut_task = None
+        elif self._shortcut_task is None:
+            self._shortcut_task = asyncio.create_task(self._watch_game_shortcut())
+
+    async def get_game_shortcut(self):
+        async with self._shortcut_lock:
+            return {'button': self._shortcut.button, **self._shortcut.status()}
+
+    async def set_game_shortcut(self, button):
+        async with self._shortcut_lock:
+            if not isinstance(button, str) or (button != 'off' and button not in game_shortcut.BUTTONS):
+                return {'button': self._shortcut.button, **self._shortcut.status(), 'error': '无效的手柄按键'}
+            try:
+                guard.save(self._shortcut_file, {'button': button})
+            except OSError:
+                return {'button': self._shortcut.button, **self._shortcut.status(), 'error': '无法保存手柄快捷键'}
+            self._apply_game_shortcut(button)
+            return {'button': self._shortcut.button, **self._shortcut.status()}
 
     async def get_guard(self):
         async with self._guard_lock:
@@ -408,6 +469,10 @@ class Plugin:
             return await asyncio.to_thread(self._overlay.status)
 
     async def _main(self):
+        async with self._shortcut_lock:
+            button = guard.read_json(self._shortcut_file, {}).get('button')
+            if isinstance(button, str) and button in game_shortcut.BUTTONS:
+                self._apply_game_shortcut(button)
         async with self._guard_lock:
             await asyncio.to_thread(self._guard.startup)
         # Refresh an enabled preset after a Decky plugin upgrade.
@@ -419,9 +484,12 @@ class Plugin:
             return await asyncio.to_thread(self._overlay.change, enabled, compact, font_size)
 
     async def _unload(self):
+        async with self._shortcut_lock:
+            self._apply_game_shortcut('off')
         async with self._guard_lock:
             self._guard.disarm()
 
     async def _uninstall(self):
+        await self.set_game_shortcut('off')
         await self.set_guard({'enabled': False})
         await self.set_temperature_overlay(False)

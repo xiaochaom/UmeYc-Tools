@@ -51,6 +51,20 @@ Steam 菜单静止时，Gamescope 可能暂停发送帧数据，监控读数也�
 
 从旧版双开关配置升级时，只有原先同时开启保护和自动恢复的用户会继续启用保护。原先选择「仅记录」的用户升级后可手动开启。
 
+展开同一面板，在 **长按结束前台游戏** 中选择手柄按键。回到游戏后，按住所选键 3 秒会强制结束前台游戏，未保存的进度可能丢失。快捷键默认关闭，可独立于自动卡死保护使用。需要 SteamOS 游戏模式、可读取的手柄，以及 Gamescope 能识别的 Steam 游戏窗口。
+
+在 GPD Win 5 上，弹出屏幕键盘的实体 Menu 键对应 **GPD Win 5 实体 Menu**。InputPlumber 管理的实体手柄需要额外安装按键读取服务。安装插件后，在 Win 5 的终端运行以下命令。
+
+```sh
+plugin=/home/deck/homebrew/plugins/UmeYc-Tools
+sudo install -D -m 0644 "$plugin/win5-menu-reader.py" /etc/umeyc-win5-menu/win5-menu-reader.py
+sudo install -m 0644 "$plugin/umeyc-win5-menu.service" /etc/systemd/system/umeyc-win5-menu.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now umeyc-win5-menu.service
+```
+
+已加载 Win 5 的 `win5-short-press-swap.yaml` 配置时，选择实体 Menu 会由插件接管这条映射。短按松手后打开屏幕键盘，长按 3 秒结束前台游戏，松手后不会再弹出键盘。关闭快捷键或切换到其他按键后，服务会恢复原有映射。
+
 ## 用户服务与配置
 
 插件通过当前用户的 systemd 服务运行。性能监控开关会短暂重启 `gamescope-mangoapp.service`。关闭开关或通过 Decky 卸载插件时，插件会恢复原监控预设。卡死保护使用独立的 `umeyc-steam-guard.service`，自动恢复依赖 Linux 和 Python 的 `pidfd` 支持。

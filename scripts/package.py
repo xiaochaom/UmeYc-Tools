@@ -3,7 +3,10 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 
 root = Path(__file__).resolve().parents[1]
-files = ("plugin.json", "package.json", "main.py", "steam_guard.py", "dist/index.js")
+files = (
+    "plugin.json", "package.json", "main.py", "steam_guard.py", "game_shortcut.py",
+    "win5-menu-reader.py", "umeyc-win5-menu.service", "dist/index.js",
+)
 for relative in files:
     if not (root / relative).is_file():
         raise SystemExit(f"Missing {relative}; run pnpm build first")

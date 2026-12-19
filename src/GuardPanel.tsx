@@ -1,5 +1,5 @@
 import { callable } from "@decky/api";
-import { ButtonItem, PanelSectionRow, SliderField, ToggleField } from "@decky/ui";
+import { ButtonItem, DropdownItem, PanelSectionRow, SliderField, ToggleField } from "@decky/ui";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { FaChevronDown, FaChevronRight } from "react-icons/fa";
 import { FoldHeader } from "./FoldHeader";
@@ -17,6 +17,67 @@ type Status = {
 const getGuard = callable<[], Status>("get_guard");
 const setGuard = callable<[Partial<Config>], Status>("set_guard");
 const beat = callable<[boolean], boolean>("guard_heartbeat");
+
+type ShortcutStatus = { button: string; connected: boolean; result: string; error?: string };
+const getShortcut = callable<[], ShortcutStatus>("get_game_shortcut");
+const setShortcut = callable<[string], ShortcutStatus>("set_game_shortcut");
+const shortcutButtons = [
+  ["off", "关闭"], ["l3", "L3（左摇杆按下）"], ["r3", "R3（右摇杆按下）"],
+  ["view", "View / Back"], ["menu", "Menu / Start"], ["lb", "LB / L1"], ["rb", "RB / R1"],
+  ["win5_menu", "GPD Win 5 实体 Menu"],
+  ["a", "A"], ["b", "B"], ["x", "X"], ["y", "Y"],
+].map(([data, label]) => ({ data, label }));
+
+function GameShortcutSettings() {
+  const [status, setStatus] = useState<ShortcutStatus>();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (saving) return;
+    let disposed = false;
+    async function refresh() {
+      try {
+        const next = await getShortcut();
+        if (!disposed) setStatus(next);
+      } catch {
+        if (!disposed) setStatus(undefined);
+      }
+    }
+    void refresh();
+    const timer = setInterval(() => void refresh(), 2000);
+    return () => { disposed = true; clearInterval(timer); };
+  }, [saving]);
+
+  async function change(button: string) {
+    setSaving(true);
+    try {
+      const next = await setShortcut(button);
+      setStatus(next);
+      setError(next.error ?? "");
+    } catch {
+      setError("无法保存手柄快捷键");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <Fragment>
+    <PanelSectionRow><DropdownItem
+      label="长按结束前台游戏"
+      description="长按所选手柄键 3 秒会强制结束前台游戏，未保存的进度可能丢失。"
+      rgOptions={shortcutButtons} selectedOption={status?.button ?? "off"}
+      disabled={saving || !status} onChange={({ data }) => void change(data)}
+    /></PanelSectionRow>
+    {(error || !status || status.button !== "off") && <PanelSectionRow>
+      <div role="status" style={{ fontSize: "0.9em" }}>
+        {error || (!status ? "正在连接快捷键服务…" : !status.connected
+          ? status.button === "win5_menu" ? "等待 Win 5 Menu 按键服务" : "等待可读取的手柄"
+          : status.result || "手柄快捷键已就绪")}
+      </div>
+    </PanelSectionRow>}
+  </Fragment>;
+}
 
 // The QAM unmounts its panels when closed. Keep the UI heartbeat at plugin scope.
 export function guardSession() {
@@ -120,6 +181,7 @@ export function GuardPanel({ session }: { session: ReturnType<typeof guardSessio
       <PanelSectionRow><ToggleField label="启用卡死保护" checked={cfg.enabled} disabled={saving}
         description="持续高占用且界面无响应时，自动结束渲染进程，由 Steam 重新加载界面。"
         onChange={enabled => change({ enabled })} /></PanelSectionRow>
+      <GameShortcutSettings />
       {cfg.enabled && <Fragment>
         <PanelSectionRow><div role="status" style={{ fontSize: "0.9em", padding: "6px 0" }}>
           {status.paused ? "恢复未确认，已暂停。关闭后重新开启卡死保护可继续。" : status.state}
