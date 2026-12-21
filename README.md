@@ -1,12 +1,12 @@
 # UmeYc Tools
 
-UmeYc Tools 是一款用于 SteamOS 游戏模式的 Decky 插件。它可以在系统性能监控中显示 CPU 和 GPU 温度、功耗，也可以在 Steam 界面卡死时尝试自动恢复。
+UmeYc Tools 是一款用于 SteamOS 游戏模式的 Decky 插件。它可以在系统性能监控中显示 CPU 和 GPU 温度、功耗，也支持长按手柄键手动重载 Steam 界面。
 
 ## 安装与使用
 
 1. 安装 Decky Loader，从发布页下载 `UmeYc-Tools.zip`。[最新版本](https://github.com/xiaochaom/UmeYc-Tools/releases/latest) · [直接下载 ZIP](https://github.com/xiaochaom/UmeYc-Tools/releases/latest/download/UmeYc-Tools.zip)
 2. 在 Decky 设置中开启开发者模式，选择从本地文件安装，直接选中下载的 ZIP。
-3. 打开 **快捷菜单 → Decky → UmeYc Tools**。点「SteamOS 性能监控」或「Steam 界面卡死保护」展开设置。两项默认收起，标题右侧显示当前状态。收起面板时，已开启的功能会继续运行。
+3. 打开 **快捷菜单 → Decky → UmeYc Tools**。点「SteamOS 性能监控」或「重载 Steam 界面」展开设置。两项默认收起，标题右侧显示当前状态。收起面板时，已开启的功能会继续运行。
 
 ## SteamOS 性能监控
 
@@ -29,29 +29,15 @@ UmeYc Tools 是一款用于 SteamOS 游戏模式的 Decky 插件。它可以在�
 
 Steam 菜单静止时，Gamescope 可能暂停发送帧数据，监控读数也会暂时停在上一帧。可以进入持续出帧的游戏确认读数是否刷新。
 
-## Steam 界面卡死保护
+## 重载 Steam 界面
 
-通过监测 Steam 界面渲染线程的 CPU 占用来判断卡死，这一思路来自上游仓库 [knosuhor/steam-freeze-watchdog](https://github.com/knosuhor/steam-freeze-watchdog)。
+展开 **重载 Steam 界面**，选择一个手柄按键。按住所选键 3 秒后，插件只会强制结束唯一确认的 `steamwebhelper` 界面渲染进程，由 Steam 自行重新加载界面，不会主动结束前台游戏。这个恢复动作参考了 [knosuhor/steam-freeze-watchdog](https://github.com/knosuhor/steam-freeze-watchdog)。
 
-**默认关闭。** 展开 **Steam 界面卡死保护**，打开 **启用卡死保护**，即可同时开启检测和自动恢复。关闭开关会停止用户服务和界面心跳，并保留高级设置。
+**默认关闭。** 快捷键不做自动检测，不依赖界面心跳或前台游戏。它需要 Decky 后端仍在运行、手柄可读取，以及 Linux 和 Python 支持 `pidfd`；整机卡死时无法触发。
 
-当 Steam 界面渲染进程的主线程持续高占用，且插件此前收到的可见界面心跳持续中断时，守护服务会重新核对进程身份和心跳。只有能唯一确认目标时，才会强制结束该 `steamwebhelper` 渲染进程，让 Steam 重新加载界面。恢复期间菜单可能暂时消失。
+插件加载时在 Steam 主界面依次创建两个临时 Worker，核对它们出现和退出的进程后，记住该进程的 PID 和启动时间。长按时直接复核已登记的进程，无需界面响应。若未能唯一识别，插件不会猜测目标；可重新选择快捷键重试登记。
 
-在 **高级设置** 中可以调整以下参数。
-
-| 设置 | 默认值 | 可调范围 |
-| --- | --- | --- |
-| 卡死判定时间 | 10 秒 | 5–30 秒 |
-| 单核占用阈值 | 90% | 70%–100% |
-| 恢复冷却时间 | 5 分钟 | 1–15 分钟 |
-
-判定时间指异常需要持续的时长。采样、复核和 Steam 重新加载界面还需要额外时间。该功能针对渲染线程持续高负载的卡死，整机死机、GPU 驱动挂起和低负载死锁超出检测范围。
-
-服务启动后有 60 秒保护期，检测到唤醒造成的采样中断或渲染进程变化后有 30 秒保护期。30 分钟内最多尝试恢复 3 次。如果尝试恢复后 60 秒内仍无法确认新进程和界面心跳，自动恢复会暂停。可在 **最近异常记录** 查看最近 10 条事件，关闭后重新开启卡死保护可解除暂停。
-
-从旧版双开关配置升级时，只有原先同时开启保护和自动恢复的用户会继续启用保护。原先选择「仅记录」的用户升级后可手动开启。
-
-展开同一面板，在 **长按结束前台游戏** 中选择手柄按键。回到游戏后，按住所选键 3 秒会强制结束前台游戏，未保存的进度可能丢失。快捷键默认关闭，可独立于自动卡死保护使用。需要 SteamOS 游戏模式、可读取的手柄，以及 Gamescope 能识别的 Steam 游戏窗口。
+从旧版升级时，插件会清理旧的自动卡死保护服务，长按动作从结束游戏改为重载界面。Decky 更新时可能先卸载旧版，导致快捷键和性能监控开关关闭。更新后请检查这两项设置，按需重新选择按键、开启「温度与功耗」。
 
 在 GPD Win 5 上，弹出屏幕键盘的实体 Menu 键对应 **GPD Win 5 实体 Menu**。InputPlumber 管理的实体手柄需要额外安装按键读取服务。安装插件后，在 Win 5 的终端运行以下命令。
 
@@ -63,18 +49,17 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now umeyc-win5-menu.service
 ```
 
-已加载 Win 5 的 `win5-short-press-swap.yaml` 配置时，选择实体 Menu 会由插件接管这条映射。短按松手后打开屏幕键盘，长按 3 秒结束前台游戏，松手后不会再弹出键盘。关闭快捷键或切换到其他按键后，服务会恢复原有映射。
+已加载 Win 5 的 `win5-short-press-swap.yaml` 配置时，选择实体 Menu 会由插件接管这条映射。短按松手后打开屏幕键盘，长按 3 秒重载 Steam 界面，松手后不会再弹出键盘。关闭快捷键或切换到其他按键后，服务会恢复原有映射。
 
 ## 用户服务与配置
 
-插件通过当前用户的 systemd 服务运行。性能监控开关会短暂重启 `gamescope-mangoapp.service`。关闭开关或通过 Decky 卸载插件时，插件会恢复原监控预设。卡死保护使用独立的 `umeyc-steam-guard.service`，自动恢复依赖 Linux 和 Python 的 `pidfd` 支持。
+性能监控开关会短暂重启 `gamescope-mangoapp.service`。关闭开关或通过 Decky 卸载插件时，插件会恢复原监控预设。
 
 - `~/.config/UmeYc-Tools/presets.conf`
 - `~/.config/UmeYc-Tools/level2-layout` 记录紧凑模式偏好。关闭再开启「温度与功耗」会保留选择。
 - `~/.config/UmeYc-Tools/font-size` 记录自定义字号。恢复默认值时会移除此文件。
 - `~/.config/systemd/user/gamescope-mangoapp.service.d/75-umeyc-temperatures.conf`
-- `~/.config/UmeYc-Tools/guard.json` 和 `guard-events.json` 分别保存守护设置与异常记录。
-- `~/.config/systemd/user/umeyc-steam-guard.service` 和 `~/.config/UmeYc-Tools/steam_guard.py` 在开启保护时安装，关闭或卸载时移除。
+- `~/.config/UmeYc-Tools/game-shortcut.json` 保存手柄快捷键，兼容旧版键位配置。
 
 ## 开发和打包
 

@@ -5,12 +5,11 @@ type Props = {
   title: string;
   enabled?: boolean | null;
   open: boolean;
-  paused?: boolean;
   onToggle: () => void;
 };
 
-export function FoldHeader({ title, enabled, open, paused, onToggle }: Props) {
-  const summary = paused ? "已暂停" : enabled == null ? "—" : enabled ? "已开启" : "已关闭";
+export function FoldHeader({ title, enabled, open, onToggle }: Props) {
+  const summary = enabled == null ? "—" : enabled ? "已开启" : "已关闭";
   return (
     <PanelSectionRow>
       <ButtonItem layout="below" onClick={onToggle}>

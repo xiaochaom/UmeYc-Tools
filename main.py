@@ -2,6 +2,8 @@
 
 import asyncio
 import importlib.util
+import json
+import logging
 import os
 from pathlib import Path
 import pwd
@@ -9,13 +11,9 @@ import subprocess
 import tempfile
 import time
 
-_guard_spec = importlib.util.spec_from_file_location('umeyc_guard', Path(__file__).with_name('steam_guard.py'))
-guard = importlib.util.module_from_spec(_guard_spec)
-_guard_spec.loader.exec_module(guard)
-
-_shortcut_spec = importlib.util.spec_from_file_location('umeyc_game_shortcut', Path(__file__).with_name('game_shortcut.py'))
-game_shortcut = importlib.util.module_from_spec(_shortcut_spec)
-_shortcut_spec.loader.exec_module(game_shortcut)
+_shortcut_spec = importlib.util.spec_from_file_location('umeyc_steam_ui_shortcut', Path(__file__).with_name('steam_ui_shortcut.py'))
+steam_ui_shortcut = importlib.util.module_from_spec(_shortcut_spec)
+_shortcut_spec.loader.exec_module(steam_ui_shortcut)
 
 SERVICE = 'gamescope-mangoapp.service'
 DROPIN = '[Service]\nEnvironment=MANGOHUD_PRESETSFILE=%h/.config/UmeYc-Tools/presets.conf\n'
@@ -282,124 +280,36 @@ class OverlaySettings:
         return self.status()
 
 
-GUARD_SERVICE = 'umeyc-steam-guard.service'
-GUARD_UNIT = HEADER + '''[Unit]
-Description=UmeYc Steam UI guard
-After=graphical-session.target
-
-[Service]
-Type=exec
-ExecStart=/usr/bin/python3 -I -B %h/.config/UmeYc-Tools/steam_guard.py
-Restart=on-failure
-RestartSec=10
-NoNewPrivileges=yes
-UMask=0077
-
-[Install]
-WantedBy=default.target
-'''
-
-
-class GuardSettings:
-    def __init__(self, home=None, runtime=None):
-        config = (home or Path(pwd.getpwuid(os.getuid()).pw_dir)) / '.config'
-        self.unit = config / 'systemd/user' / GUARD_SERVICE
-        self.directory = config / 'UmeYc-Tools'
-        self.settings = self.directory / 'guard.json'
-        self.script = self.directory / 'steam_guard.py'
-        self.runtime = (runtime or Path(f'/run/user/{os.getuid()}')) / 'umeyc-guard'
-        self.history = self.directory / 'guard-events.json'
-        self.paused = self.directory / 'guard-paused'
-
-    def config(self):
-        value = guard.read_json(self.settings, {})
-        # A legacy monitor-only selection did not authorize automatic recovery.
-        if 'recover' in value:
-            recover = value.pop('recover')
-            value['enabled'] = value.get('enabled') is True and recover is True
-        return value if guard.valid_config(value) else guard.DEFAULT.copy()
-
-    def startup(self):
-        if self.config()['enabled'] or 'recover' in guard.read_json(self.settings, {}):
-            self.change({}, startup=True)
-
-    def status(self):
-        cfg = self.config()
-        status = guard.read_json(self.runtime / 'status', {}) if cfg['enabled'] else {}
-        paused = cfg['enabled'] and self.paused.exists()
-        active = cfg['enabled'] and 0 <= guard.clock() - status.get('time', -100) < 10
-        return {'config': cfg, 'active': active, 'paused': paused,
-                'state': status['state'] if active else ('等待服务启动' if cfg['enabled'] else '已关闭'),
-                'count': status.get('count', 0) if active else 0,
-                'events': guard.read_json(self.history, [])[-10:][::-1]}
-
-    def heartbeat(self, visible):
-        if type(visible) is not bool or not self.config()['enabled']:
-            return False
-        guard.save(self.runtime / 'heartbeat', {'time': guard.clock(), 'visible': visible})
-        return True
-
-    def disarm(self):
+def remove_legacy_guard(config, runtime):
+    service = 'umeyc-steam-guard.service'
+    unit = config / 'systemd/user' / service
+    directory = config / 'UmeYc-Tools'
+    try:
         for name in ('backend', 'heartbeat'):
-            (self.runtime / name).unlink(missing_ok=True)
-
-    def change(self, patch, startup=False):
-        old = self.config()
-        if not isinstance(patch, dict):
-            return {**self.status(), 'error': '设置格式无效'}
-        cfg = {**old, **patch}
-        if not guard.valid_config(cfg):
-            return {**self.status(), 'error': '请检查守护设置范围'}
-        try:
-            if self.unit.is_symlink() or (self.unit.exists() and not self.unit.read_text().startswith(HEADER)):
-                return {**self.status(), 'error': '同名用户服务已被占用'}
-            if not cfg['enabled']:
-                self.disarm()
-                guard.save(self.settings, cfg)
-                if self.unit.exists():
-                    systemctl('disable', '--now', GUARD_SERVICE)
-                    self.unit.unlink()
-                    systemctl('daemon-reload')
-                self.script.unlink(missing_ok=True)
-                (self.runtime / 'status').unlink(missing_ok=True)
-                self.paused.unlink(missing_ok=True)
-            else:
-                if startup or not old['enabled'] or not self.unit.exists():
-                    self.disarm()
-                    write_file(self.script, Path(guard.__file__).read_bytes())
-                    write_file(self.unit, GUARD_UNIT.encode())
-                    systemctl('daemon-reload')
-                    guard.save(self.settings, cfg)
-                    systemctl('enable', GUARD_SERVICE)
-                    systemctl('restart', GUARD_SERVICE)
-                    systemctl('is-active', GUARD_SERVICE)
-                elif cfg != old:
-                    guard.save(self.settings, cfg)
-                guard.save(self.runtime / 'backend', {'pid': os.getpid()})
-            return self.status()
-        except (OSError, subprocess.SubprocessError):
-            self.disarm()
-            if cfg['enabled'] and not old['enabled']:
-                guard.save(self.settings, old)
-                if self.unit.exists():
-                    try:
-                        systemctl('disable', '--now', GUARD_SERVICE)
-                    except (OSError, subprocess.SubprocessError):
-                        pass
-            return {**self.status(), 'error': '守护服务配置失败，请检查用户服务后重试'}
+            (runtime / 'umeyc-guard' / name).unlink(missing_ok=True)
+        (directory / 'guard.json').unlink(missing_ok=True)
+        if not unit.is_symlink() and unit.is_file() and unit.read_bytes().startswith(HEADER.encode()):
+            systemctl('disable', '--now', service)
+            unit.unlink()
+            systemctl('daemon-reload')
+        for name in ('steam_guard.py', 'guard-events.json', 'guard-paused'):
+            (directory / name).unlink(missing_ok=True)
+        (runtime / 'umeyc-guard/status').unlink(missing_ok=True)
+    except (OSError, subprocess.SubprocessError):
+        logging.getLogger(__name__).exception('Could not remove the old Steam UI guard')
 
 
 class Plugin:
     def __init__(self):
         self._overlay = OverlaySettings()
         self._lock = asyncio.Lock()
-        self._guard = GuardSettings()
-        self._guard_lock = asyncio.Lock()
-        self._shortcut_file = self._guard.directory / 'game-shortcut.json'
-        self._shortcut = game_shortcut.GameShortcut(os.getuid(), guard.clock)
+        self._config = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.config'
+        self._runtime = Path(f'/run/user/{os.getuid()}')
+        self._shortcut_file = self._config / 'UmeYc-Tools/game-shortcut.json'
+        self._shortcut = steam_ui_shortcut.SteamUIShortcut(os.getuid(), steam_ui_shortcut.boot_time)
         self._shortcut_lock = asyncio.Lock()
         self._shortcut_task = None
-        self._win5_lease = Path(f'/run/user/{os.getuid()}/umeyc-win5-menu')
+        self._win5_lease = self._runtime / 'umeyc-win5-menu'
         self._win5_lease_at = 0
 
     def _refresh_win5_lease(self):
@@ -407,12 +317,12 @@ class Plugin:
         if now < self._win5_lease_at:
             return
         try:
-            guard.save(self._win5_lease, now)
+            write_file(self._win5_lease, str(now).encode())
         except OSError:
             return
         self._win5_lease_at = now + 500_000_000
 
-    async def _watch_game_shortcut(self):
+    async def _watch_steam_ui_shortcut(self):
         while True:
             async with self._shortcut_lock:
                 if self._shortcut.button == 'win5_menu':
@@ -420,7 +330,7 @@ class Plugin:
                 await asyncio.to_thread(self._shortcut.poll)
             await asyncio.sleep(0.1)
 
-    def _apply_game_shortcut(self, button):
+    def _apply_steam_ui_shortcut(self, button):
         if button == self._shortcut.button:
             return
         if self._shortcut.button == 'win5_menu':
@@ -435,46 +345,47 @@ class Plugin:
                 self._shortcut_task.cancel()
                 self._shortcut_task = None
         elif self._shortcut_task is None:
-            self._shortcut_task = asyncio.create_task(self._watch_game_shortcut())
+            self._shortcut_task = asyncio.create_task(self._watch_steam_ui_shortcut())
 
-    async def get_game_shortcut(self):
+    async def register_steam_ui(self, step):
+        if type(step) is not int or not 0 <= step <= 3:
+            return False
+        async with self._shortcut_lock:
+            try:
+                snapshot = await asyncio.to_thread(steam_ui_shortcut.worker_snapshot, os.getuid())
+            except (OSError, UnicodeError):
+                snapshot = {}
+            return self._shortcut.registration.record(step, snapshot, steam_ui_shortcut.boot_time())
+
+    async def get_steam_ui_shortcut(self):
         async with self._shortcut_lock:
             return {'button': self._shortcut.button, **self._shortcut.status()}
 
-    async def set_game_shortcut(self, button):
+    async def set_steam_ui_shortcut(self, button):
         async with self._shortcut_lock:
-            if not isinstance(button, str) or (button != 'off' and button not in game_shortcut.BUTTONS):
+            if not isinstance(button, str) or (button != 'off' and button not in steam_ui_shortcut.BUTTONS):
                 return {'button': self._shortcut.button, **self._shortcut.status(), 'error': '无效的手柄按键'}
             try:
-                guard.save(self._shortcut_file, {'button': button})
+                write_file(self._shortcut_file, json.dumps({'button': button}).encode())
             except OSError:
                 return {'button': self._shortcut.button, **self._shortcut.status(), 'error': '无法保存手柄快捷键'}
-            self._apply_game_shortcut(button)
+            self._apply_steam_ui_shortcut(button)
             return {'button': self._shortcut.button, **self._shortcut.status()}
-
-    async def get_guard(self):
-        async with self._guard_lock:
-            return await asyncio.to_thread(self._guard.status)
-
-    async def set_guard(self, patch):
-        async with self._guard_lock:
-            return await asyncio.to_thread(self._guard.change, patch)
-
-    async def guard_heartbeat(self, visible):
-        async with self._guard_lock:
-            return await asyncio.to_thread(self._guard.heartbeat, visible)
 
     async def get_temperature_overlay(self):
         async with self._lock:
             return await asyncio.to_thread(self._overlay.status)
 
     async def _main(self):
+        await asyncio.to_thread(remove_legacy_guard, self._config, self._runtime)
         async with self._shortcut_lock:
-            button = guard.read_json(self._shortcut_file, {}).get('button')
-            if isinstance(button, str) and button in game_shortcut.BUTTONS:
-                self._apply_game_shortcut(button)
-        async with self._guard_lock:
-            await asyncio.to_thread(self._guard.startup)
+            try:
+                config = json.loads(self._shortcut_file.read_bytes())
+            except (OSError, ValueError):
+                config = None
+            button = config.get('button') if isinstance(config, dict) else None
+            if isinstance(button, str) and button in steam_ui_shortcut.BUTTONS:
+                self._apply_steam_ui_shortcut(button)
         # Refresh an enabled preset after a Decky plugin upgrade.
         if (await self.get_temperature_overlay()).get('enabled'):
             await self.set_temperature_overlay(True)
@@ -485,11 +396,8 @@ class Plugin:
 
     async def _unload(self):
         async with self._shortcut_lock:
-            self._apply_game_shortcut('off')
-        async with self._guard_lock:
-            self._guard.disarm()
+            self._apply_steam_ui_shortcut('off')
 
     async def _uninstall(self):
-        await self.set_game_shortcut('off')
-        await self.set_guard({'enabled': False})
+        await self.set_steam_ui_shortcut('off')
         await self.set_temperature_overlay(False)

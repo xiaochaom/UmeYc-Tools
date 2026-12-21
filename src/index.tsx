@@ -2,7 +2,7 @@ import { callable, definePlugin } from "@decky/api";
 import { ButtonItem, PanelSection, PanelSectionRow, SliderField, ToggleField, quickAccessMenuClasses } from "@decky/ui";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { FaThermometerHalf } from "react-icons/fa";
-import { GuardPanel, guardSession } from "./GuardPanel";
+import { SteamUIShortcutPanel, startRegistration } from "./SteamUIShortcutPanel";
 import { FoldHeader } from "./FoldHeader";
 
 type OverlayStatus = {
@@ -127,17 +127,17 @@ function OverlayPanel() {
 }
 
 export default definePlugin(() => {
-  const session = guardSession();
+  const stopRegistration = startRegistration();
   return {
     name: "UmeYc-Tools",
     titleView: <div className={quickAccessMenuClasses.Title}>UmeYc Tools</div>,
     icon: <FaThermometerHalf />,
+    onDismount: stopRegistration,
     content: (
       <PanelSection>
         <OverlayPanel />
-        <GuardPanel session={session} />
+        <SteamUIShortcutPanel />
       </PanelSection>
     ),
-    onDismount: session.stop,
   };
 });

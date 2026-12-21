@@ -1,11 +1,9 @@
-"""End the focused SteamOS game from a held controller button."""
+"""Reload the Steam UI from a held controller button."""
 
 import os
 from pathlib import Path
-import re
 import signal
 import struct
-import subprocess
 import time
 
 
@@ -16,10 +14,13 @@ BUTTONS = {
 HOLD_SECONDS = 3
 KEY_BYTES = 96
 INPUT_EVENT = struct.Struct('@llHHi')
-FOCUSED_GFX = 'GAMESCOPE_FOCUSED_APP_GFX'
-FOCUSED_WINDOW = 'GAMESCOPE_FOCUSED_WINDOW'
-FOCUSABLE_WINDOWS = 'GAMESCOPE_FOCUSABLE_WINDOWS'
 WIN5_MENU_STATE = Path('/run/umeyc-win5-menu/state')
+
+
+def boot_time():
+    if hasattr(time, 'CLOCK_BOOTTIME'):
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    return time.monotonic()
 
 
 def win5_menu_press():
@@ -68,76 +69,83 @@ def button_released(fd, code):
         )
 
 
-def focused_window(display):
-    # Steam's on-screen keyboard can own input while the game stays in the base layer.
-    names = (FOCUSED_GFX, FOCUSED_WINDOW, FOCUSABLE_WINDOWS)
-    try:
-        result = subprocess.check_output(
-            ['/usr/bin/xprop', '-display', display, '-root', *names],
-            timeout=0.5, stderr=subprocess.DEVNULL, text=True, env={**os.environ, 'LC_ALL': 'C'},
-        )
-        values = {name: tuple(map(int, raw.split(', '))) for name, raw in re.findall(
-            r'^(GAMESCOPE_\w+)\(CARDINAL\) = (\d+(?:, \d+)*)$', result, re.MULTILINE,
-        )}
-        app, = values[FOCUSED_GFX]
-        window, = values[FOCUSED_WINDOW]
-        windows = values[FOCUSABLE_WINDOWS]
-    except (OSError, subprocess.SubprocessError, KeyError, ValueError):
-        return None
-    if app in (0, 769) or not window or len(windows) % 3:
-        return None
-    pids = {pid for xid, owner, pid in zip(windows[::3], windows[1::3], windows[2::3])
-            if xid == window and owner == app and pid > 1}
-    if len(pids) == 1:
-        return display, app, window, pids.pop()
-
-
-def game_process(app, pid, uid):
+def renderer_target(pid, uid):
+    """Steam's Chromium children may retain their parent's zygote argv."""
     process = Path('/proc') / str(pid)
     try:
-        if uid == 0 or process.stat().st_uid != uid:
+        if (process / 'comm').read_text().strip() != 'steamwebhelper' or process.stat().st_uid != uid:
             return None
-        executable = (process / 'exe').resolve(strict=True).name
-        if executable in ('steam', 'steamwebhelper', 'gamescope', 'Xwayland', 'wineserver', 'wineserver64'):
+        if (process / 'exe').resolve(strict=True).name != 'steamwebhelper':
+            return None
+        args = (process / 'cmdline').read_bytes().split(b'\0')
+        if not {b'--type=renderer', b'--type=zygote'}.intersection(args):
+            return None
+        names = set()
+        for thread in (process / 'task').iterdir():
+            try:
+                names.add((thread / 'comm').read_text().strip())
+            except FileNotFoundError:
+                continue
+        if not {'Chrome_ChildIOT', 'Compositor'} <= names or 'VizCompositorTh' in names:
             return None
         fields = (process / 'stat').read_text().rsplit(') ', 1)[1].split()
-        env = dict(entry.split(b'=', 1) for entry in (process / 'environ').read_bytes().split(b'\0')
-                   if b'=' in entry)
-        for key in (b'SteamAppId', b'SteamGameId', b'SteamOverlayGameId'):
-            value = env.get(key, b'')
-            if not re.fullmatch(rb'-?\d{1,20}', value):
-                continue
-            game_id = int(value) & 0xffffffffffffffff
-            if (game_id == app or (app >= 2**31 and int(value) == app - 2**32)
-                    or (key != b'SteamAppId' and game_id & 0xffffffff == 0x02000000
-                        and game_id >> 32 == app)):
-                return int(fields[19])
+        return pid, int(fields[19])
     except (OSError, IndexError, ValueError):
         return None
 
 
-def foreground_game(uid):
-    matches = []
-    for socket in sorted(Path('/tmp/.X11-unix').glob('X*')):
-        if not socket.name[1:].isdigit():
+def worker_snapshot(uid):
+    snapshot = {}
+    for process in Path('/proc').iterdir():
+        if not process.name.isdecimal():
             continue
-        target = focused_window(':' + socket.name[1:])
+        target = renderer_target(int(process.name), uid)
         if target:
-            matches.append(target)
-    if len(matches) == 1:
-        display, app, window, pid = matches[0]
-        start = game_process(app, pid, uid)
-        if start is not None:
-            return display, app, window, pid, start
+            snapshot[target] = {thread.name for thread in (process / 'task').iterdir()
+                                if (thread / 'comm').read_text().strip() == 'DedicatedWorker'}
+    return snapshot
 
 
-def end_game(target, uid):
-    if not hasattr(os, 'pidfd_open') or not hasattr(signal, 'pidfd_send_signal'):
+class RendererRegistration:
+    def __init__(self):
+        self.target = None
+        self.samples = []
+        self.deadline = 0
+
+    def record(self, step, snapshot, now):
+        if step == 0:
+            self.target = None
+            self.samples = []
+            self.deadline = now + 10
+        if step != len(self.samples) or now > self.deadline or not snapshot:
+            self.samples = []
+            return False
+        if step < 3:
+            self.samples.append(snapshot)
+            return True
+        before, first, second = self.samples
+        self.samples = []
+        if before != snapshot or before.keys() != first.keys() or before.keys() != second.keys():
+            return False
+        changed = [key for key in before if before[key] != first[key] or first[key] != second[key]]
+        if len(changed) != 1:
+            return False
+        key = changed[0]
+        if not (before[key] < first[key] < second[key] and len(second[key] - before[key]) == 2):
+            return False
+        self.target = key
+        return True
+
+
+def reload_steam_ui(uid, target):
+    if uid == 0 or not hasattr(os, 'pidfd_open') or not hasattr(signal, 'pidfd_send_signal'):
         return False
     try:
-        fd = os.pidfd_open(target[3])
+        if not target or renderer_target(target[0], uid) != target:
+            return False
+        fd = os.pidfd_open(target[0])
         try:
-            if foreground_game(uid) != target:
+            if renderer_target(target[0], uid) != target:
                 return False
             signal.pidfd_send_signal(fd, signal.SIGKILL)
             return True
@@ -147,8 +155,9 @@ def end_game(target, uid):
         return False
 
 
-class GameShortcut:
+class SteamUIShortcut:
     def __init__(self, uid, clock):
+        self.registration = RendererRegistration()
         self.uid = uid
         self.clock = clock
         self.button = 'off'
@@ -173,13 +182,16 @@ class GameShortcut:
 
     def status(self):
         connected = self.win5_press is not None if self.button == 'win5_menu' else bool(self.devices)
-        return {'connected': connected, 'result': self.result}
+        return {'connected': connected, 'result': self.result, 'registered': bool(self.registration.target)}
 
-    def _trigger(self, target):
+    def _trigger(self):
         self.hold = None
         self.fired = True
-        self.result = ('已结束前台游戏' if target and end_game(target, self.uid)
-                       else '未能确认并结束前台游戏')
+        if reload_steam_ui(self.uid, self.registration.target):
+            self.registration.target = None
+            self.result = '已请求重载 Steam 界面'
+        else:
+            self.result = '无法安全重载 Steam 界面'
 
     def _poll_win5_menu(self, now, reset):
         previous, self.win5_press = self.win5_press, win5_menu_press()
@@ -187,9 +199,9 @@ class GameShortcut:
             self.hold = None
             self.fired = False
             if not reset and previous is not None and self.win5_press:
-                self.hold = (None, now, foreground_game(self.uid))
+                self.hold = (None, now)
         if self.hold and now - self.hold[1] >= HOLD_SECONDS:
-            self._trigger(self.hold[2])
+            self._trigger()
 
     def poll(self):
         code = BUTTONS.get(self.button)
@@ -242,8 +254,8 @@ class GameShortcut:
         if self.hold is None or self.hold[0] not in pressed:
             self.hold = None
             if newly_pressed:
-                self.hold = (newly_pressed[0], now, foreground_game(self.uid))
+                self.hold = (newly_pressed[0], now)
             return
-        _, started, target = self.hold
+        _, started = self.hold
         if now - started >= HOLD_SECONDS:
-            self._trigger(target)
+            self._trigger()
