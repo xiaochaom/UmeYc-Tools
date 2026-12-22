@@ -51,6 +51,25 @@ sudo systemctl enable --now umeyc-win5-menu.service
 
 已加载 Win 5 的 `win5-short-press-swap.yaml` 配置时，选择实体 Menu 会由插件接管这条映射。短按松手后打开屏幕键盘，长按 3 秒重载 Steam 界面，松手后不会再弹出键盘。关闭快捷键或切换到其他按键后，服务会恢复原有映射。
 
+## WIN5 按键备份与恢复
+
+适用于已配置下述自定义键位及服务的 GPD G1618-05，依赖 SteamOS 系统 Python、PyYAML 和 InputPlumber。原厂设备没有这些文件时不能新建这类备份，但系统更新丢失文件后仍可恢复本机已有的备份。插件不附带其他人的键位或密码。
+
+查看键位、说明及复查无需密码。0.6.3 的备份与恢复直接使用 Decky 内置密码弹窗，不再打开 KDE 窗口。只在自己发起操作且信任插件时输入本机管理员密码。确认后输入框清空，前端用 Web Crypto 加密后经 Decky 交给本机插件后端。后端使用系统 OpenSSL 解密，仅经标准输入交给本次 `sudo -k -S`，不保存密码、不安装免密规则。密钥限一次操作、30 秒有效。取消不提交。如果 Steam 界面缺少 Web Crypto 或系统没有 OpenSSL，操作会中止，不回退到明文传输。用过 0.6.0 免密安装脚本的用户可在确认文件归属后撤销旧规则 `sudo rm -- /etc/sudoers.d/umeyc-win5-keys`，不要删除存放备份的 `/home/.umeyc-win5-keys/`。
+
+1. 升级系统前，在「WIN5 按键备份」点「备份当前键位」，展开「查看备份键位」核对。这里显示备份解析结果，不是实时按键测试。`current.json` 保存六个系统自定义文件、快捷键选择及系统定义摘要；`previous.json` 保留上一份。与旧版离线 ZIP 分开，不会自动导入 ZIP。
+2. 升级后先点「重新检查」。若只有 Steam 界面未登记，先到「重载 Steam 界面」重新选择快捷键。若配置丢失，保存进度后再点「恢复备份」并确认；输入服务会重启，手柄短暂断开。系统原厂定义变化时停止，不覆盖 `/usr/share`。
+3. 恢复前的六个文件暂存为 `before-restore.json`，缺失项为 null。插件重新读取文件、启动状态、实时 Profile、快捷键及 Menu 状态；启用长按时还核对插件连接与 Steam 界面登记。未全部通过时按面板提示处理，再重新检查。通过后仍建议试按 F13、Menu 和两个背键。
+
+### 给后续维护者：改键链路
+
+从 0.6.4 开始，授权所用的三个系统 OpenSSL 子进程与按键助手都使用 `main.py` 的 `SYSTEM_ENV`。不要继承 Decky 的 `LD_LIBRARY_PATH`：其打包的 `libcrypto.so.3` 可能与 SteamOS 的 `/usr/bin/openssl` 不兼容，导致终端测试正常、插件内授权初始化失败。
+
+- `src/Win5KeysPanel.tsx` → `main.py:Plugin.win5_keys` → `win5_keys.py`。状态检查使用普通用户；写入只允许固定路径。备份不包含固件、每个游戏的 Steam Input 布局或插件程序本身。
+- `/usr/share/inputplumber/devices/50-gpd_win5.yaml` 选择源映射。`/etc/inputplumber/capability_maps.d/gpd_type4.yaml` 把 F13、F14、F15、Home 和键盘图标等原始输入转成逻辑键。手柄的 `BTN_MODE` 经系统 `gpd_menu.yaml` 转成 `Screenshot`，不是普通 Start。
+- 一般只改 `/etc/inputplumber/profiles/win5-short-press-swap.yaml` 的 `source_event → target_events`。`win5-short-press-swap.service` 运行 `/etc/inputplumber/load-win5-short-press-swap.sh`，按设备名称发现 ID 并加载。源映射改动需重启 InputPlumber；不要硬编码设备 ID。
+- `~/.config/UmeYc-Tools/game-shortcut.json` 选择 `win5_menu` 时，`umeyc-win5-menu.service` 运行 `/etc/umeyc-win5-menu/win5-menu-reader.py`，临时将 `Screenshot` 输出置空，短按松手发送 Steam + X，长按由 `steam_ui_shortcut.py` 处理。不要把 `profile dump` 的临时结果永久保存。改变 Menu 规则要同步核对读取脚本的 `MENU_RULE` 文本匹配、`expected_profile()` 和 `details()`。
+
 ## 用户服务与配置
 
 性能监控开关会短暂重启 `gamescope-mangoapp.service`。关闭开关或通过 Decky 卸载插件时，插件会恢复原监控预设。
@@ -65,6 +84,7 @@ sudo systemctl enable --now umeyc-win5-menu.service
 
 ```sh
 pnpm install --frozen-lockfile
+python3 -m pip install 'PyYAML>=6,<7'
 pnpm check
 pnpm test
 pnpm build

@@ -22,6 +22,7 @@ jobs:
       - name: Test and build
         run: |
           pnpm install --frozen-lockfile
+          python3 -m pip install 'PyYAML>=6,<7'
           pnpm check
           pnpm test
           pnpm build

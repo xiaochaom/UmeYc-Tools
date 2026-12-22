@@ -6,6 +6,7 @@ root = Path(__file__).resolve().parents[1]
 files = (
     "plugin.json", "package.json", "main.py", "steam_ui_shortcut.py",
     "win5-menu-reader.py", "umeyc-win5-menu.service", "dist/index.js",
+    "win5_keys.py",
 )
 for relative in files:
     if not (root / relative).is_file():

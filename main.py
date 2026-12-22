@@ -1,6 +1,7 @@
 """User-scoped SteamOS MangoApp temperature and power presets."""
 
 import asyncio
+import base64
 import importlib.util
 import json
 import logging
@@ -20,6 +21,65 @@ DROPIN = '[Service]\nEnvironment=MANGOHUD_PRESETSFILE=%h/.config/UmeYc-Tools/pre
 HEADER = '# Managed by UmeYc-Tools\n'
 DEFAULT_FONT_SIZE = 24
 FONT_SIZES = range(16, 33)
+KEY_HELPER = Path(__file__).resolve().with_name('win5_keys.py')
+SYSTEM_ENV = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C.UTF-8'}
+
+
+def auth_keys():
+    private = subprocess.check_output(['/usr/bin/openssl', 'genpkey', '-algorithm', 'RSA',
+                                       '-pkeyopt', 'rsa_keygen_bits:2048'], env=SYSTEM_ENV, stderr=subprocess.DEVNULL, timeout=10)
+    public = subprocess.check_output(['/usr/bin/openssl', 'pkey', '-pubout', '-outform', 'DER'],
+                                     input=private, env=SYSTEM_ENV, stderr=subprocess.DEVNULL, timeout=5)
+    return private, base64.b64encode(public).decode('ascii')
+
+
+def open_authorization(private, sealed):
+    if not isinstance(sealed, str) or len(sealed) != 344:
+        raise ValueError('授权数据无效，请重新输入')
+    try:
+        payload = base64.b64decode(sealed, validate=True)
+        reader, writer = os.pipe()
+        with os.fdopen(reader, 'rb') as source:
+            with os.fdopen(writer, 'wb') as target:
+                target.write(private)
+            password = subprocess.check_output([
+                '/usr/bin/openssl', 'pkeyutl', '-decrypt', '-inkey', f'/dev/fd/{reader}',
+                '-pkeyopt', 'rsa_padding_mode:oaep', '-pkeyopt', 'rsa_oaep_md:sha256',
+                '-pkeyopt', 'rsa_mgf1_md:sha256'], input=payload, pass_fds=(source.fileno(),),
+                env=SYSTEM_ENV, stderr=subprocess.DEVNULL, timeout=5)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise ValueError('本次授权无效，请重新输入') from None
+    if not password or any(char in password for char in (b'\r', b'\n', b'\0')):
+        raise ValueError('请输入有效的本机密码')
+    return password
+
+
+def key_command(action, argument='', authorization=None):
+    if action not in ('status', 'backup', 'restore'):
+        raise ValueError('未知按键操作')
+    command = ['/usr/bin/python3', '-I', '-B', str(KEY_HELPER), action]
+    data = b''
+    if action != 'status':
+        if not authorization:
+            raise ValueError('请在插件弹窗中授权本次操作')
+        data = open_authorization(*authorization) + b'\n'
+        command = ['/usr/bin/sudo', '-k', '-S', '-p', '', '--', *command, argument]
+    try:
+        result = subprocess.run(command, input=data, capture_output=True, timeout=120,
+                                env=SYSTEM_ENV)
+    except subprocess.TimeoutExpired:
+        raise ValueError('等待按键操作超时，请先重新检查，不要重复执行') from None
+    finally:
+        data = b''
+    if not result.stdout.strip():
+        raise ValueError('系统未授权，请检查本机密码和管理员权限'
+                         if action != 'status' else '无法读取按键配置，请检查系统 Python 和 PyYAML')
+    response = json.loads(result.stdout)
+    if result.returncode or response.get('error'):
+        raise ValueError(response.get('error') or '按键助手执行失败')
+    if action != 'status' and response.get('written') is not True:
+        raise ValueError('未确认写入结果，请重新检查')
+    return response
 
 
 def saved_font_size(data):
@@ -308,6 +368,8 @@ class Plugin:
         self._shortcut_file = self._config / 'UmeYc-Tools/game-shortcut.json'
         self._shortcut = steam_ui_shortcut.SteamUIShortcut(os.getuid(), steam_ui_shortcut.boot_time)
         self._shortcut_lock = asyncio.Lock()
+        self._keys_lock = asyncio.Lock()
+        self._key_auth = None
         self._shortcut_task = None
         self._win5_lease = self._runtime / 'umeyc-win5-menu'
         self._win5_lease_at = 0
@@ -361,7 +423,89 @@ class Plugin:
         async with self._shortcut_lock:
             return {'button': self._shortcut.button, **self._shortcut.status()}
 
+    async def prepare_win5_keys(self, action, identifier):
+        if action not in ('backup', 'restore') or not isinstance(identifier, str) or len(identifier) > 64:
+            return {'error': '无效的按键操作'}
+        async with self._keys_lock:
+            try:
+                private, public = await asyncio.to_thread(auth_keys)
+            except (OSError, subprocess.SubprocessError):
+                return {'error': '无法初始化本机授权，请检查 OpenSSL'}
+            loop = asyncio.get_running_loop()
+            if self._key_auth:
+                self._key_auth[3].cancel()
+            timer = loop.call_later(30, setattr, self, '_key_auth', None)
+            self._key_auth = (action, identifier, private, timer)
+            return {'publicKey': public}
+
+    async def win5_keys(self, action='status', identifier='', sealed=''):
+        async with self._keys_lock:
+            restore_error = ''
+            try:
+                if action not in ('status', 'backup', 'restore'):
+                    raise ValueError('未知操作')
+                if action != 'status':
+                    pending, self._key_auth = self._key_auth, None
+                    if pending:
+                        pending[3].cancel()
+                    if not pending or pending[:2] != (action, identifier) or not sealed:
+                        raise ValueError('授权已失效，请重新输入')
+                    authorization = (pending[2], sealed)
+                if action == 'backup':
+                    before = await asyncio.to_thread(key_command, 'status')
+                    if not before.get('can_backup'):
+                        raise ValueError('缺少 WIN5 自定义按键配置，不能创建备份。已有备份可直接恢复。')
+                    written = await asyncio.to_thread(key_command, action, self._shortcut.button, authorization)
+                if action == 'restore':
+                    previous = await asyncio.to_thread(key_command, 'status')
+                    if not identifier or identifier != previous.get('id'):
+                        raise ValueError('备份已经变化，请刷新后重试')
+                    try:
+                        await asyncio.to_thread(key_command, action, identifier, authorization)
+                        saved = await self._set_shortcut(previous['button'])
+                        restore_error = saved.get('error', '')
+                    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                        restore_error = str(error) or '按键助手执行失败'
+                for attempt in range(10 if action == 'restore' and not restore_error else 1):
+                    if attempt:
+                        await asyncio.sleep(0.6)
+                    state = await asyncio.to_thread(key_command, 'status')
+                    if action == 'restore' and state.get('id') != identifier:
+                        raise ValueError('复查时备份已更换，无法确认恢复结果')
+                    if action == 'backup' and (not written.get('id') or state.get('id') != written['id']):
+                        raise ValueError('新备份回读校验失败，请重新检查')
+                    if not state.get('available'):
+                        if action != 'status':
+                            raise ValueError('未能回读备份')
+                        return state
+                    checks = state.get('checks') or []
+                    if len(checks) != 4 or len({name for name, _ in checks}) != 4:
+                        raise ValueError('复查结果不完整，请重新检查')
+                    if state['button'] != self._shortcut.button:
+                        state['checks'].append(['插件快捷键', '当前选择与备份不符'])
+                    elif state['button'] != 'off':
+                        status = self._shortcut.status()
+                        issue = '' if status['registered'] and status['connected'] else '请检查手柄连接和 Steam 界面登记'
+                        state['checks'].append(['长按快捷键就绪', issue])
+                    if restore_error:
+                        state.update(verified=False, error=f'恢复中断，已重新检查：{restore_error}')
+                        return state
+                    state['verified'] = all(error == '' for _, error in state['checks'])
+                    if state['verified']:
+                        return state
+                if action == 'restore':
+                    state['error'] = '已写入，但恢复后复查未通过，请查看下方详情'
+                return state
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                if restore_error:
+                    return {'verified': False, 'error': f'恢复中断：{restore_error}；复查失败：{error}'}
+                return {'error': str(error)}
+
     async def set_steam_ui_shortcut(self, button):
+        async with self._keys_lock:
+            return await self._set_shortcut(button)
+
+    async def _set_shortcut(self, button):
         async with self._shortcut_lock:
             if not isinstance(button, str) or (button != 'off' and button not in steam_ui_shortcut.BUTTONS):
                 return {'button': self._shortcut.button, **self._shortcut.status(), 'error': '无效的手柄按键'}
@@ -395,6 +539,9 @@ class Plugin:
             return await asyncio.to_thread(self._overlay.change, enabled, compact, font_size)
 
     async def _unload(self):
+        if self._key_auth:
+            self._key_auth[3].cancel()
+            self._key_auth = None
         async with self._shortcut_lock:
             self._apply_steam_ui_shortcut('off')
 

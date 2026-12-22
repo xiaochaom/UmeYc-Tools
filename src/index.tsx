@@ -4,6 +4,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { FaThermometerHalf } from "react-icons/fa";
 import { SteamUIShortcutPanel, startRegistration } from "./SteamUIShortcutPanel";
 import { FoldHeader } from "./FoldHeader";
+import { Win5KeysPanel } from "./Win5KeysPanel";
 
 type OverlayStatus = {
   enabled: boolean | null;
@@ -137,6 +138,7 @@ export default definePlugin(() => {
       <PanelSection>
         <OverlayPanel />
         <SteamUIShortcutPanel />
+        <Win5KeysPanel />
       </PanelSection>
     ),
   };
