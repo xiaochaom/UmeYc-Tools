@@ -1,0 +1,13 @@
+[Unit]
+Description=Load GPD Win 5 short press swap
+After=inputplumber.service
+PartOf=inputplumber.service
+
+[Service]
+Type=oneshot
+ExecStart=/etc/inputplumber/load-win5-short-press-swap.sh
+RemainAfterExit=yes
+TimeoutStartSec=35s
+
+[Install]
+WantedBy=inputplumber.service

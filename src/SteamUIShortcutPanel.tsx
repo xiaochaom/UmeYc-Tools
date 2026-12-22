@@ -1,7 +1,6 @@
 import { callable } from "@decky/api";
 import { DropdownItem, PanelSectionRow } from "@decky/ui";
 import { Fragment, useEffect, useState } from "react";
-import { FoldHeader } from "./FoldHeader";
 
 type ShortcutStatus = { button: string; connected: boolean; registered: boolean; result: string; error?: string };
 const getShortcut = callable<[], ShortcutStatus>("get_steam_ui_shortcut");
@@ -58,11 +57,13 @@ const shortcutButtons = [
   ["off", "关闭"], ["l3", "L3（左摇杆按下）"], ["r3", "R3（右摇杆按下）"],
   ["view", "View / Back"], ["menu", "Menu / Start"], ["lb", "LB / L1"], ["rb", "RB / R1"],
   ["win5_menu", "GPD Win 5 实体 Menu"],
+  ["win5_home", "GPD Win 5 Home 键"], ["win5_keyboard", "GPD Win 5 键盘图标键"],
   ["a", "A"], ["b", "B"], ["x", "X"], ["y", "Y"],
 ].map(([data, label]) => ({ data, label }));
 
-export function SteamUIShortcutPanel() {
-  const [open, setOpen] = useState(false);
+export function SteamUIShortcutField({ win5, bodyKeys, busy, onSaved }: {
+  win5: boolean; bodyKeys: boolean; busy: boolean; onSaved: () => void;
+}) {
   const [status, setStatus] = useState<ShortcutStatus>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -79,9 +80,9 @@ export function SteamUIShortcutPanel() {
       }
     }
     void refresh();
-    const timer = open ? setInterval(() => void refresh(), 2000) : undefined;
+    const timer = setInterval(() => void refresh(), 2000);
     return () => { disposed = true; clearInterval(timer); };
-  }, [open, saving]);
+  }, [busy, saving]);
 
   async function change(button: string) {
     setSaving(true);
@@ -90,6 +91,7 @@ export function SteamUIShortcutPanel() {
       if (button !== "off" && !next.registered) void ensureRegistration();
       setStatus(next);
       setError(next.error ?? "");
+      if (!next.error) onSaved();
     } catch {
       setError("无法保存手柄快捷键");
     } finally {
@@ -98,23 +100,24 @@ export function SteamUIShortcutPanel() {
   }
 
   return <Fragment>
-    <FoldHeader title="重载 Steam 界面" enabled={status && status.button !== "off"}
-      open={open} onToggle={() => setOpen(!open)} />
-    {open && <Fragment>
       <PanelSectionRow><DropdownItem
-        label="手柄快捷键"
-        description="长按所选手柄键 3 秒重载 Steam 界面，不会主动结束游戏。"
-        rgOptions={shortcutButtons} selectedOption={status?.button ?? "off"}
-        disabled={saving || !status} onChange={({ data }) => void change(data)}
+        layout="below"
+        label="重载 Steam 界面"
+        description={status?.button === "win5_home" || status?.button === "win5_keyboard"
+          ? `机身键发出长按信号后再保持 3 秒，短按功能不变。${status.button === "win5_home" ? "Home 可能先打开 Steam 菜单。" : ""}`
+          : "长按所选键 3 秒触发，不会主动结束游戏。"}
+        rgOptions={shortcutButtons.filter(({ data }) => !data.startsWith("win5_") || status?.button === data ||
+          (data === "win5_menu" ? win5 : bodyKeys))}
+        selectedOption={status?.button ?? "off"}
+        disabled={busy || saving || !status} onChange={({ data }) => void change(data)}
       /></PanelSectionRow>
       {(error || !status || status.button !== "off") && <PanelSectionRow>
         <div role="status" style={{ fontSize: "0.9em" }}>
           {error || (!status ? "正在连接快捷键服务…" : !status.registered
             ? "尚未识别 Steam 界面，请重新选择快捷键重试" : !status.connected
-            ? status.button === "win5_menu" ? "等待 Win 5 Menu 按键服务" : "等待可读取的手柄"
+            ? status.button.startsWith("win5_") ? "等待 WIN5 机身按键服务" : "等待可读取的手柄"
             : status.result || "手柄快捷键已就绪")}
         </div>
       </PanelSectionRow>}
-    </Fragment>}
   </Fragment>;
 }

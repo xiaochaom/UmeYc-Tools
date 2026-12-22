@@ -1,4 +1,4 @@
-"""Route short and long presses of the GPD Win 5's built-in Menu button."""
+"""Route the selected GPD Win 5 hardware shortcut."""
 
 import fcntl
 import json
@@ -16,6 +16,7 @@ DEVICE = Path('/dev/input/by-id/usb-045e_Game_for_windows-event-joystick')
 STATE = Path('/run/umeyc-win5-menu/state')
 EVIOCGKEY = (2 << 30) | (96 << 16) | (ord('E') << 8) | 0x18
 BTN_MODE = 316
+BODY_KEYS = {'win5_home': 15, 'win5_keyboard': 111}
 HOLD_NS = 3_000_000_000
 BUS = 'org.shadowblip.InputPlumber'
 IFACE = 'org.shadowblip.Input.CompositeDevice'
@@ -73,23 +74,42 @@ def restore(path):
         bus('call', BUS, path, IFACE, 'LoadProfilePath', 's', str(PROFILE))
 
 
-def enabled(account):
+def selected(account):
     lease = Path(f'/run/user/{account.pw_uid}/umeyc-win5-menu')
     try:
         fd = os.open(lease, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, 'rb') as source:
             info = os.fstat(source.fileno())
             if info.st_uid == account.pw_uid and stat.S_ISREG(info.st_mode):
-                updated = int(source.read(32))
+                fields = source.read(64).split()
+                if len(fields) not in (1, 2):
+                    return None
+                updated = int(fields[0])
+                button = fields[1].decode('ascii') if len(fields) == 2 else 'win5_menu'
                 now = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
-                return 0 <= now - updated < 2_000_000_000
+                if 0 <= now - updated < 2_000_000_000 and button in ('win5_menu', *BODY_KEYS):
+                    return button
     except (OSError, ValueError):
         pass
-    return False
+    return None
 
 
-def watch(device, account):
-    temporary = STATE.with_suffix('.tmp')
+def body_device():
+    for node in Path('/sys/class/input').glob('event*'):
+        try:
+            if ((node / 'device/phys').read_text().strip() == 'isa0060/serio0/input0' and
+                    (node / 'device/name').read_text().strip() == 'AT Translated Set 2 keyboard'):
+                return Path('/dev/input') / node.name
+        except OSError:
+            continue
+    raise FileNotFoundError('WIN5 internal buttons unavailable')
+
+
+def watch(device, account, button):
+    menu = button == 'win5_menu'
+    code = BTN_MODE if menu else BODY_KEYS[button]
+    state = STATE if menu else STATE.with_name(button)
+    temporary = state.with_suffix('.tmp')
     pressed = previous = updated = check_at = 0
     was_down = ready = False
     path = None
@@ -97,21 +117,22 @@ def watch(device, account):
         while True:
             now = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
             if now >= check_at:
-                if not enabled(account):
+                if selected(account) != button:
                     break
-                if path is None:
-                    path = composite()
-                if not path or not take_over(path):
-                    break
+                if menu:
+                    if path is None:
+                        path = composite()
+                    if not path or not take_over(path):
+                        break
                 check_at = now + 1_000_000_000
 
             mask = fcntl.ioctl(device.fileno(), EVIOCGKEY, bytes(96))
-            down = bool(mask[BTN_MODE // 8] & (1 << (BTN_MODE % 8)))
+            down = bool(mask[code // 8] & (1 << (code % 8)))
             if now - previous > 1_000_000_000:
                 ready = False
                 pressed = 0
             if not down:
-                if pressed and now - pressed < HOLD_NS and enabled(account):
+                if menu and pressed and now - pressed < HOLD_NS and selected(account) == button:
                     send_keyboard(path)
                 ready = True
                 pressed = 0
@@ -119,13 +140,14 @@ def watch(device, account):
                 pressed = now
             if not updated or now - updated >= 250_000_000 or down != was_down:
                 temporary.write_text(f'{now} {pressed}\n')
-                os.replace(temporary, STATE)
+                os.replace(temporary, state)
                 updated = now
             previous, was_down = now, down
             time.sleep(0.02)
     finally:
-        STATE.unlink(missing_ok=True)
-        restore(path)
+        state.unlink(missing_ok=True)
+        if menu:
+            restore(path)
 
 
 def send_keyboard(path):
@@ -141,11 +163,14 @@ def main():
     account = pwd.getpwnam('deck')
     while True:
         try:
-            if enabled(account):
-                with DEVICE.open('rb', buffering=0) as device:
-                    watch(device, account)
-            else:
+            button = selected(account)
+            if button != 'win5_menu':
                 restore(composite())
+            if button:
+                source = DEVICE if button == 'win5_menu' else body_device()
+                with source.open('rb', buffering=0) as device:
+                    watch(device, account, button)
+                continue
         except (OSError, subprocess.SubprocessError):
             pass
         time.sleep(1)

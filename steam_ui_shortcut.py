@@ -7,9 +7,11 @@ import struct
 import time
 
 
+WIN5_STATES = {'win5_menu': 'state', 'win5_home': 'win5_home', 'win5_keyboard': 'win5_keyboard'}
 BUTTONS = {
     'a': 304, 'b': 305, 'x': 307, 'y': 308, 'lb': 310, 'rb': 311,
     'view': 314, 'menu': 315, 'l3': 317, 'r3': 318, 'win5_menu': 316,
+    'win5_home': 15, 'win5_keyboard': 111,
 }
 HOLD_SECONDS = 3
 KEY_BYTES = 96
@@ -23,9 +25,10 @@ def boot_time():
     return time.monotonic()
 
 
-def win5_menu_press():
+def win5_press_state(button):
     try:
-        updated, pressed = map(int, WIN5_MENU_STATE.read_text().split())
+        state = WIN5_MENU_STATE.with_name(WIN5_STATES[button])
+        updated, pressed = map(int, state.read_text().split())
         now = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
     except (OSError, ValueError):
         return None
@@ -181,7 +184,7 @@ class SteamUIShortcut:
         self.win5_press = None
 
     def status(self):
-        connected = self.win5_press is not None if self.button == 'win5_menu' else bool(self.devices)
+        connected = self.win5_press is not None if self.button in WIN5_STATES else bool(self.devices)
         return {'connected': connected, 'result': self.result, 'registered': bool(self.registration.target)}
 
     def _trigger(self):
@@ -193,8 +196,8 @@ class SteamUIShortcut:
         else:
             self.result = '无法安全重载 Steam 界面'
 
-    def _poll_win5_menu(self, now, reset):
-        previous, self.win5_press = self.win5_press, win5_menu_press()
+    def _poll_win5(self, now, reset):
+        previous, self.win5_press = self.win5_press, win5_press_state(self.button)
         if self.win5_press != previous or reset:
             self.hold = None
             self.fired = False
@@ -212,8 +215,8 @@ class SteamUIShortcut:
         self.last_poll = now
         if reset:
             self.hold = None
-        if self.button == 'win5_menu':
-            self._poll_win5_menu(now, reset)
+        if self.button in WIN5_STATES:
+            self._poll_win5(now, reset)
             return
         if now >= self.scan_at:
             self.scan_at = now + 2

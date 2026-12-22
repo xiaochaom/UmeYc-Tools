@@ -81,8 +81,38 @@ class ShortcutTests(unittest.TestCase):
         self.tick(20)
         self.reload.assert_not_called()
 
+    def test_body_keys_require_three_continuous_seconds_and_fire_once(self):
+        state = self.mock('win5_press_state')
+        for button, duration in [('win5_home', 4.209), ('win5_keyboard', 4.989)]:
+            with self.subTest(button=button), patch.object(shortcut.os, 'close'):
+                self.shortcut.set_button(button)
+                self.shortcut.registration.target = (1234, 500)
+                self.reload.reset_mock()
+                state.return_value = 0
+                self.tick()
+                state.assert_called_with(button)
+                state.return_value = 100
+                self.tick(12)
+                state.return_value = 0
+                self.tick()
+                self.reload.assert_not_called()
+                state.return_value = 200
+                self.tick(1 + int(duration / 0.25))
+                self.reload.assert_called_once_with(1000, (1234, 500))
+
+    def test_body_keys_do_not_share_menu_or_stale_state(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(shortcut, 'WIN5_MENU_STATE', Path(directory) / 'state'), \
+                patch.object(shortcut.time, 'CLOCK_BOOTTIME', 7, create=True), \
+                patch.object(shortcut.time, 'clock_gettime_ns', return_value=5_000_000_000):
+            shortcut.WIN5_MENU_STATE.write_text('4900000000 100')
+            (Path(directory) / 'win5_home').write_text('4900000000 200')
+            (Path(directory) / 'win5_keyboard').write_text('3000000000 300')
+            self.assertEqual(shortcut.win5_press_state('win5_menu'), 100)
+            self.assertEqual(shortcut.win5_press_state('win5_home'), 200)
+            self.assertIsNone(shortcut.win5_press_state('win5_keyboard'))
+
     def test_win5_menu_requires_a_new_continuous_press(self):
-        state = self.mock('win5_menu_press', return_value=100)
+        state = self.mock('win5_press_state', return_value=100)
         with patch.object(shortcut.os, 'close'):
             self.shortcut.set_button('win5_menu')
         self.tick(16)

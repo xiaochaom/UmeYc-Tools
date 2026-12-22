@@ -26,6 +26,13 @@ def sample():
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_body_keys_leave_menu_profile_intact(self):
+        for button, name in [('win5_home', 'Home'), ('win5_keyboard', '键盘图标')]:
+            data = {**sample(), 'button': button}
+            self.assertIn(button, keys.BUTTONS)
+            self.assertEqual(dict(keys.details(data))[name + ' 长按信号持续 3 秒'], '重载 Steam 界面')
+            self.assertEqual(keys.expected_profile(data), yaml.safe_load(data['files'][str(keys.PROFILE)]))
+
     def test_details_use_saved_rules(self):
         data = sample()
         rows = dict(keys.details(data))
@@ -63,6 +70,101 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual([error for _, error in keys.verify(sample())], ['', 'failed', '', 'stale'])
 
 
+class PresetTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        files = tuple(root / path.name for path in keys.FILES)
+        self.units = {unit: {'active': False, 'enabled': False} for unit in keys.UNITS}
+        default = root / 'default.yaml'
+        default.write_text('kind: DeviceProfile\nname: Default\nmapping: []\n')
+        changes = patch.multiple(keys, FILES=files, MAP=files[0], PROFILE=files[1], LOADER=files[2],
+                                 STORE=root, SNAPSHOT=root / 'current.json', SHORTCUT=root / 'shortcut.json',
+                                 DEFAULT_PROFILE=default, VENDOR=(root / 'device', root / 'menu', root / 'map'))
+        changes.start()
+        self.addCleanup(changes.stop)
+        keys.VENDOR[2].write_text('id: gpd4\nmapping: []\n')
+        for name, options in [('trusted', {}), ('device_id', {'return_value': '1'}),
+                              ('menu_button', {'return_value': 'Screenshot'}),
+                              ('vendor', {'return_value': dict(zip(map(str, keys.VENDOR), keys.KNOWN_VENDOR))}),
+                              ('run', {'side_effect': self.command}), ('check_profile', {})]:
+            mock = patch.object(keys, name, **options)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def command(self, executable, operation, *args):
+        self.assertEqual(executable, '/usr/bin/systemctl')
+        if operation == 'is-active':
+            return 'active'
+        if operation in ('daemon-reload', 'restart'):
+            return ''
+        unit = args[-1]
+        state = self.units[unit]
+        if operation == 'show':
+            return 'ActiveState={}\nUnitFileState={}'.format(
+                'active' if state['active'] else 'inactive', 'enabled' if state['enabled'] else 'disabled')
+        if operation in ('enable', 'disable'):
+            state['enabled'] = operation == 'enable'
+        else:
+            self.assertIn(operation, ('start', 'stop'))
+            state['active'] = operation == 'start'
+        return ''
+
+    def test_new_device_then_return_to_default_preserves_personal_backup(self):
+        self.assertEqual(keys.status()['current'], 'default')
+        keys.switch_preset('recommended', 'off')
+        self.assertFalse(keys.SNAPSHOT.exists())
+        self.assertTrue(keys.status()['body_keys'])
+        target = keys.preset('recommended')
+        self.assertEqual(dict(keys.details(target))['实体 Menu 短按'], '屏幕键盘（Steam + X）')
+        self.assertEqual(keys.status()['current'], 'recommended')
+        target.update(created='now', version='test')
+        original = keys.encode({'id': keys.digest(keys.encode(target)), 'data': target})
+        keys.SNAPSHOT.write_bytes(original)
+        previous = keys.STORE / 'previous.json'
+        previous.write_bytes(b'older')
+        keys.switch_preset('default', 'win5_menu')
+        self.assertTrue(all(not path.exists() for path in keys.FILES))
+        self.assertEqual(keys.SNAPSHOT.read_bytes(), original)
+        self.assertEqual(previous.read_bytes(), b'older')
+        self.assertEqual(json.loads((keys.STORE / 'before-preset.json').read_bytes())['button'], 'win5_menu')
+        state = keys.status('default')
+        self.assertEqual(state['button'], 'off')
+        self.assertTrue(all(not issue for _, issue in state['checks']))
+        self.assertEqual(keys.status('restore')['button'], 'win5_menu')
+
+    def test_unknown_file_aborts_without_writes(self):
+        keys.MAP.write_text('other mapping')
+        for name in keys.PRESETS:
+            with self.assertRaisesRegex(ValueError, '未备份'):
+                keys.switch_preset(name, 'off')
+        self.assertEqual(keys.MAP.read_text(), 'other mapping')
+        self.assertFalse((keys.STORE / 'before-preset.json').exists())
+
+    def test_partial_known_config_can_be_repaired(self):
+        keys.MAP.write_text(keys.recommended_files()[str(keys.MAP)])
+        self.assertEqual(keys.status()['current'], 'incomplete')
+        keys.switch_preset('recommended', 'off')
+        self.assertTrue(keys.status()['can_backup'])
+
+    def test_failed_validation_rolls_back_modes_files_and_units(self):
+        keys.switch_preset('recommended', 'off')
+        keys.LOADER.chmod(0o750)
+        before = keys.system_snapshot('win5_menu')
+        with patch.object(keys, 'check_services', side_effect=ValueError('bad service')), \
+                self.assertRaisesRegex(ValueError, '已回退'):
+            keys.switch_preset('default', 'win5_menu')
+        self.assertEqual(keys.system_snapshot('win5_menu'), before)
+
+    def test_incompatible_vendor_and_corrupt_resources_block_install(self):
+        with patch.object(keys, 'vendor', return_value={}), self.assertRaisesRegex(ValueError, '不兼容'):
+            keys.switch_preset('recommended', 'off')
+        with patch.dict(keys.RESOURCE_HASHES, {keys.MAP.name: 'bad'}), self.assertRaisesRegex(ValueError, '校验失败'):
+            keys.switch_preset('recommended', 'off')
+        self.assertFalse(any(path.exists() for path in keys.FILES))
+
+
 class AuthTests(unittest.TestCase):
     def test_openssl_does_not_inherit_decky_libraries(self):
         with patch.dict('os.environ', {'LD_LIBRARY_PATH': '/tmp/Decky', 'LD_PRELOAD': 'libcrypto.so.3'}), \
@@ -89,18 +191,19 @@ class AuthTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0][0], '/usr/bin/python3')
             auth.assert_not_called()
 
-    def test_both_writes_request_fresh_system_auth(self):
+    def test_all_writes_request_fresh_system_auth(self):
         with patch('main.open_authorization', return_value=b'test-only') as auth, patch('main.subprocess.run') as run:
             run.return_value.stdout = '{"written":true}'
             run.return_value.returncode = 0
-            for action, argument in [('backup', 'win5_menu'), ('restore', 'snapshot')]:
+            for action, argument in [('backup', 'win5_menu'), ('restore', 'snapshot'),
+                                     ('default', 'win5_menu'), ('recommended', 'off')]:
                 self.assertTrue(key_command(action, argument, (b'key', 'sealed'))['written'])
                 command = run.call_args.args[0]
                 self.assertEqual(command[:3], ['/usr/bin/sudo', '-k', '-S'])
                 self.assertEqual(command[-2:], [action, argument])
                 self.assertEqual(run.call_args.kwargs['input'], b'test-only\n')
                 self.assertNotIn('test-only', repr((command, run.call_args.kwargs['env'])))
-            self.assertEqual(auth.call_count, 2)
+            self.assertEqual(auth.call_count, 4)
 
     def test_cancel_does_not_retry_or_expose_stderr(self):
         with patch('main.open_authorization', return_value=b'test-only'), patch('main.subprocess.run') as run:
@@ -110,6 +213,25 @@ class AuthTests(unittest.TestCase):
                 key_command('restore', 'snapshot', (b'key', 'sealed'))
             self.assertNotIn('private diagnostic', str(error.exception))
             run.assert_called_once()
+
+
+class KeySettingsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_other_handheld_keeps_shortcut_without_win5_helper(self):
+        plugin = Plugin()
+        plugin._shortcut.button = 'l3'
+        with patch.object(Path, 'read_text', return_value='Other handheld'), patch('main.key_command') as helper:
+            self.assertEqual(await plugin.win5_keys(), {'supported': False})
+            helper.assert_not_called()
+        self.assertEqual((await plugin.get_steam_ui_shortcut())['button'], 'l3')
+
+    async def test_win5_without_backup_keeps_menu_shortcut(self):
+        plugin = Plugin()
+        plugin._shortcut.button = 'win5_menu'
+        with patch.object(Path, 'read_text', side_effect=['G1618-05\n', 'GPD\n', 'ID=steamos\n']), \
+                patch('main.key_command', return_value={'available': False, 'can_backup': True}) as helper:
+            self.assertTrue((await plugin.win5_keys())['can_backup'])
+            helper.assert_called_once_with('status')
+        self.assertEqual((await plugin.get_steam_ui_shortcut())['button'], 'win5_menu')
 
 
 class RestoreTests(unittest.IsolatedAsyncioTestCase):
@@ -171,6 +293,21 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result['verified'])
         self.assertEqual(self.calls, ['status', 'restore', 'status', 'status'])
         self.plugin._set_shortcut.assert_awaited_once_with('win5_menu')
+
+    async def test_preset_verifies_target_without_personal_backup(self):
+        for name, button in [('default', 'off'), ('recommended', 'win5_menu')]:
+            self.plugin._shortcut.button = button
+            state = {**self.status(), 'available': False, 'target': name, 'button': button}
+            with patch('main.key_command', side_effect=[{'written': True}, state]) as command:
+                result = await self.submit(name)
+            self.assertTrue(result['verified'])
+            self.plugin._set_shortcut.assert_awaited_with(button)
+            command.assert_called_with('status', name)
+
+    async def test_preset_cannot_pass_by_matching_personal_backup(self):
+        with patch('main.key_command', side_effect=[{'written': True}, self.status()]):
+            result = await self.submit('recommended')
+        self.assertIn('目标', result['error'])
 
     async def test_wrong_live_profile_is_not_success(self):
         result = await self.restore(lambda: self.status('Default'))

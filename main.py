@@ -23,6 +23,8 @@ DEFAULT_FONT_SIZE = 24
 FONT_SIZES = range(16, 33)
 KEY_HELPER = Path(__file__).resolve().with_name('win5_keys.py')
 SYSTEM_ENV = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C.UTF-8'}
+PRESET_BUTTONS = {'default': 'off', 'recommended': 'win5_menu'}
+KEY_WRITES = ('backup', 'restore', *PRESET_BUTTONS)
 
 
 def auth_keys():
@@ -55,11 +57,14 @@ def open_authorization(private, sealed):
 
 
 def key_command(action, argument='', authorization=None):
-    if action not in ('status', 'backup', 'restore'):
+    if action not in ('status', *KEY_WRITES):
         raise ValueError('未知按键操作')
     command = ['/usr/bin/python3', '-I', '-B', str(KEY_HELPER), action]
     data = b''
-    if action != 'status':
+    if action == 'status':
+        if argument:
+            command.append(argument)
+    else:
         if not authorization:
             raise ValueError('请在插件弹窗中授权本次操作')
         data = open_authorization(*authorization) + b'\n'
@@ -379,7 +384,9 @@ class Plugin:
         if now < self._win5_lease_at:
             return
         try:
-            write_file(self._win5_lease, str(now).encode())
+            button = self._shortcut.button
+            lease = str(now) if button == 'win5_menu' else f'{now} {button}'
+            write_file(self._win5_lease, lease.encode())
         except OSError:
             return
         self._win5_lease_at = now + 500_000_000
@@ -387,7 +394,7 @@ class Plugin:
     async def _watch_steam_ui_shortcut(self):
         while True:
             async with self._shortcut_lock:
-                if self._shortcut.button == 'win5_menu':
+                if self._shortcut.button in steam_ui_shortcut.WIN5_STATES:
                     self._refresh_win5_lease()
                 await asyncio.to_thread(self._shortcut.poll)
             await asyncio.sleep(0.1)
@@ -395,7 +402,7 @@ class Plugin:
     def _apply_steam_ui_shortcut(self, button):
         if button == self._shortcut.button:
             return
-        if self._shortcut.button == 'win5_menu':
+        if self._shortcut.button in steam_ui_shortcut.WIN5_STATES:
             try:
                 self._win5_lease.unlink(missing_ok=True)
             except OSError:
@@ -424,7 +431,7 @@ class Plugin:
             return {'button': self._shortcut.button, **self._shortcut.status()}
 
     async def prepare_win5_keys(self, action, identifier):
-        if action not in ('backup', 'restore') or not isinstance(identifier, str) or len(identifier) > 64:
+        if action not in KEY_WRITES or not isinstance(identifier, str) or len(identifier) > 64:
             return {'error': '无效的按键操作'}
         async with self._keys_lock:
             try:
@@ -439,10 +446,18 @@ class Plugin:
             return {'publicKey': public}
 
     async def win5_keys(self, action='status', identifier='', sealed=''):
+        if action == 'status':
+            try:
+                if (Path('/sys/class/dmi/id/product_name').read_text().strip() != 'G1618-05' or
+                        Path('/sys/class/dmi/id/sys_vendor').read_text().strip() != 'GPD' or
+                        'ID=steamos' not in Path('/etc/os-release').read_text().splitlines()):
+                    return {'supported': False}
+            except OSError:
+                return {'supported': False}
         async with self._keys_lock:
             restore_error = ''
             try:
-                if action not in ('status', 'backup', 'restore'):
+                if action not in ('status', *KEY_WRITES):
                     raise ValueError('未知操作')
                 if action != 'status':
                     pending, self._key_auth = self._key_auth, None
@@ -456,25 +471,38 @@ class Plugin:
                     if not before.get('can_backup'):
                         raise ValueError('缺少 WIN5 自定义按键配置，不能创建备份。已有备份可直接恢复。')
                     written = await asyncio.to_thread(key_command, action, self._shortcut.button, authorization)
-                if action == 'restore':
-                    previous = await asyncio.to_thread(key_command, 'status')
-                    if not identifier or identifier != previous.get('id'):
-                        raise ValueError('备份已经变化，请刷新后重试')
+                restoring = action == 'restore' or action in PRESET_BUTTONS
+                if restoring:
+                    if action == 'restore':
+                        previous = await asyncio.to_thread(key_command, 'status', 'restore')
+                        if not identifier or identifier != previous.get('id'):
+                            raise ValueError('备份已经变化，请刷新后重试')
+                        argument, button = identifier, previous['button']
+                    else:
+                        argument, button = self._shortcut.button, PRESET_BUTTONS[action]
                     try:
-                        await asyncio.to_thread(key_command, action, identifier, authorization)
-                        saved = await self._set_shortcut(previous['button'])
+                        await asyncio.to_thread(key_command, action, argument, authorization)
+                        saved = await self._set_shortcut(button)
                         restore_error = saved.get('error', '')
                     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                         restore_error = str(error) or '按键助手执行失败'
-                for attempt in range(10 if action == 'restore' and not restore_error else 1):
+                for attempt in range(10 if restoring and not restore_error else 1):
                     if attempt:
                         await asyncio.sleep(0.6)
-                    state = await asyncio.to_thread(key_command, 'status')
+                    if action == 'status' or restore_error:
+                        state = await asyncio.to_thread(key_command, 'status')
+                    else:
+                        state = await asyncio.to_thread(key_command, 'status', action)
+                    if restore_error:
+                        state.update(verified=False, error=f'恢复中断，已重新检查：{restore_error}')
+                        return state
+                    if action in PRESET_BUTTONS and (state.get('target') != action or state.get('button') != button):
+                        raise ValueError('复查目标与预设不一致，请重新检查')
                     if action == 'restore' and state.get('id') != identifier:
                         raise ValueError('复查时备份已更换，无法确认恢复结果')
                     if action == 'backup' and (not written.get('id') or state.get('id') != written['id']):
                         raise ValueError('新备份回读校验失败，请重新检查')
-                    if not state.get('available'):
+                    if not state.get('available') and not state.get('target'):
                         if action != 'status':
                             raise ValueError('未能回读备份')
                         return state
@@ -482,18 +510,15 @@ class Plugin:
                     if len(checks) != 4 or len({name for name, _ in checks}) != 4:
                         raise ValueError('复查结果不完整，请重新检查')
                     if state['button'] != self._shortcut.button:
-                        state['checks'].append(['插件快捷键', '当前选择与备份不符'])
+                        state['checks'].append(['插件快捷键', '当前选择与目标不符'])
                     elif state['button'] != 'off':
                         status = self._shortcut.status()
                         issue = '' if status['registered'] and status['connected'] else '请检查手柄连接和 Steam 界面登记'
                         state['checks'].append(['长按快捷键就绪', issue])
-                    if restore_error:
-                        state.update(verified=False, error=f'恢复中断，已重新检查：{restore_error}')
-                        return state
                     state['verified'] = all(error == '' for _, error in state['checks'])
                     if state['verified']:
                         return state
-                if action == 'restore':
+                if restoring:
                     state['error'] = '已写入，但恢复后复查未通过，请查看下方详情'
                 return state
             except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:

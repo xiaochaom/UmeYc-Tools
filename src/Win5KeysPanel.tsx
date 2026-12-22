@@ -2,9 +2,20 @@ import { callable } from "@decky/api";
 import { ButtonItem, DialogButton, Focusable, ModalRoot, type ModalRootProps, PanelSectionRow, showModal, TextField } from "@decky/ui";
 import { Fragment, useRef, useState } from "react";
 import { FoldHeader } from "./FoldHeader";
+import { SteamUIShortcutField } from "./SteamUIShortcutPanel";
 
-type Action = "status" | "backup" | "restore";
+const titles = { backup: "备份当前键位", restore: "恢复备份", default: "恢复默认配置", recommended: "加载推荐配置" };
+const prompts = {
+  backup: "将保存当前键位，并保留上一份备份。",
+  restore: "将恢复个人备份中的 6 个配置文件和重载快捷键。",
+  default: "撤销自定义映射，关闭重载快捷键，使用本机系统默认值。F13 打开侧栏，实体 Menu 截图，键盘图标短按打开键盘、长按打开侧栏。个人备份不变。",
+  recommended: "F13 截图，实体 Menu 短按打开键盘、长按 3 秒重载 Steam，键盘图标短按打开侧栏、长按无动作。将安装并启用两个按键服务，个人备份不变。",
+};
+const profiles = { default: "系统默认", recommended: "推荐配置", custom: "自定义", incomplete: "配置不完整" };
+type Action = "status" | keyof typeof titles;
 type State = {
+  supported?: boolean; body_keys?: boolean;
+  current?: keyof typeof profiles; target?: "default" | "recommended" | "backup"; custom_shortcut?: boolean;
   available?: boolean; can_backup?: boolean; verified?: boolean; id?: string; created?: string; version?: string;
   rows?: [string, string][]; checks?: [string, string][]; error?: string;
 };
@@ -23,7 +34,7 @@ function AuthorizationDialog({ closeModal, action, identifier, execute }: ModalR
   const [message, setMessage] = useState("");
   const [finished, setFinished] = useState(false);
   const pending = useRef(false);
-  const restoring = action === "restore";
+  const restoring = action !== "backup";
   function close() {
     if (pending.current) return;
     setPassword("");
@@ -61,9 +72,9 @@ function AuthorizationDialog({ closeModal, action, identifier, execute }: ModalR
   }
   return <ModalRoot bDisableBackgroundDismiss bHideCloseIcon={busy} onCancel={close} onEscKeypress={close}>
     <Focusable flow-children="column" style={{ width: "min(470px, 78vw)", padding: 16 }}>
-      <h2 style={{ margin: "0 0 12px" }}>{restoring ? "恢复按键备份" : "备份当前键位"}</h2>
+      <h2 style={{ margin: "0 0 12px" }}>{titles[action]}</h2>
       {!finished && !busy && <Fragment>
-        <p style={text}>{restoring ? "将恢复 6 个配置文件和快捷键，手柄会短暂断开。请先保存游戏。" : "将保存当前键位，并保留上一份备份。"}</p>
+        <p style={text}>{prompts[action]}{restoring && "手柄会短暂断开，请先保存游戏。"}</p>
         <TextField label="本机管理员密码" description="仅用于本次操作，由本机插件交给 sudo 验证，不保存。"
           bIsPassword bShowCopyAction={false} focusOnMount value={password}
           onChange={event => setPassword(event.currentTarget.value)} />
@@ -71,7 +82,7 @@ function AuthorizationDialog({ closeModal, action, identifier, execute }: ModalR
       {message && <p role="status" style={text}>{message}</p>}
       <Focusable flow-children="row" style={{ display: "flex", gap: 10, marginTop: 12 }}>
         <DialogButton disabled={busy} onClick={close}>{finished ? "关闭" : "取消"}</DialogButton>
-        {!finished && <DialogButton disabled={busy || !password} onClick={() => void submit()}>{restoring ? "确认恢复" : "确认备份"}</DialogButton>}
+        {!finished && <DialogButton disabled={busy || !password} onClick={() => void submit()}>{action === "recommended" ? "确认加载" : restoring ? "确认恢复" : "确认备份"}</DialogButton>}
       </Focusable>
     </Focusable>
   </ModalRoot>;
@@ -95,8 +106,12 @@ function KeysDialog({ closeModal, backup }: ModalRootProps & { backup?: State })
           <p>要换功能，优先改 /etc/inputplumber/profiles/win5-short-press-swap.yaml 的 source_event 和 target_events。开机由 win5-short-press-swap.service 加载。</p>
           <strong>3 · Menu 短按和长按</strong>
           <p>选择实体 Menu 后，umeyc-win5-menu.service 临时禁用原输出。短按松开发送 Steam + X，长按 3 秒由插件重载 Steam 界面。不要用临时 Profile 覆盖永久文件。</p>
+          <p>选择 Home 或键盘图标键时，同一服务只检测内置设备的 Tab 或 Delete 长按信号。信号持续 3 秒才重载，不改变短按映射。Home 原有的 Steam 菜单仍可能先打开。</p>
           <strong>4 · 备份和恢复</strong>
           <p>/home/.umeyc-win5-keys/current.json 保存按键配置。恢复不会替换系统定义或插件，复查后仍建议实际试按。</p>
+          <strong>5 · 默认与推荐配置</strong>
+          <p>默认：{prompts.default}</p><p>推荐：{prompts.recommended}</p>
+          <p>两者都保留 Home 短按和长按打开 Steam 菜单、左右背键对应各自的 Paddle。推荐文件在插件 presets/win5 中，默认配置从 /usr/share/inputplumber 读取。切换前的系统配置暂存为 before-preset.json。</p>
         </Fragment>}
       </Focusable>
       <DialogButton style={{ marginTop: 12 }} onClick={close}>关闭</DialogButton>
@@ -104,7 +119,7 @@ function KeysDialog({ closeModal, backup }: ModalRootProps & { backup?: State })
   </ModalRoot>;
 }
 
-export function Win5KeysPanel() {
+export function KeySettingsPanel() {
   const [open, setOpen] = useState(false);
   const [state, setState] = useState<State>();
   const [message, setMessage] = useState("");
@@ -124,9 +139,10 @@ export function Win5KeysPanel() {
         return next.error;
       }
       setState(next);
-      const passed = next.verified && next.id === state?.id && next.checks?.length && next.checks.every(([, problem]) => problem === "");
-      const result = next.error ?? (action === "restore" ? (passed ? "恢复成功，复查全部通过" : "恢复未确认，请重新检查")
-        : action === "backup" ? (next.verified ? "备份已保存，回读校验通过" : "备份已保存，部分检查未通过，请查看面板") : "");
+      const passed = next.verified && (action === "restore" ? next.id === state?.id : next.target === action);
+      const result = next.error ?? (action === "status" ? "" : action === "backup"
+        ? (next.verified ? "备份已保存，回读校验通过" : "备份已保存，部分检查未通过，请查看面板")
+        : passed ? `${titles[action]}成功，复查全部通过` : "未确认生效，请重新检查");
       setMessage(result);
       return result;
     } catch {
@@ -140,23 +156,38 @@ export function Win5KeysPanel() {
     }
   }
 
+  function authorize(action: WriteAction) {
+    showModal(<AuthorizationDialog action={action} identifier={state?.id ?? ""} execute={execute} />);
+  }
+
   return <Fragment>
-    <FoldHeader title="WIN5 按键备份" open={open}
-      summary={busy ? "处理中" : state?.error ? "请检查" : issues ? `${issues} 项异常` : state?.available ? "已备份" : state ? "未备份" : "查看"}
+    <FoldHeader title="键位设置" open={open}
+      summary={busy ? "处理中" : state?.error ? "请检查" : issues ? `${issues} 项异常` : state?.current ? profiles[state.current] : "查看"}
       onToggle={() => { setOpen(!open); if (!open) void execute("status"); }} />
     {open && <Fragment>
+      <SteamUIShortcutField win5={state?.can_backup === true} bodyKeys={state?.body_keys === true} busy={busy}
+        onSaved={() => { if (state?.current) void execute("status"); }} />
+      {state?.supported !== false && <Fragment>
+      <PanelSectionRow><strong>WIN5 键位配置</strong></PanelSectionRow>
       {message && <PanelSectionRow><div role="status" style={text}>{message}</div></PanelSectionRow>}
+      {state?.current && <PanelSectionRow><div style={text}>当前：{profiles[state.current]}{state.custom_shortcut && " · 自选快捷键"}</div></PanelSectionRow>}
+      {state?.can_backup && !state.body_keys && <PanelSectionRow><div style={text}>当前按键服务不支持 Home 和键盘图标键。请先备份，再加载推荐配置以更新服务。</div></PanelSectionRow>}
+      {(["default", "recommended"] as const).map(action => <PanelSectionRow key={action}>
+        <ButtonItem layout="below" disabled={busy || !state?.current} onClick={() => authorize(action)}>{titles[action]}</ButtonItem>
+      </PanelSectionRow>)}
+      {!busy && state?.checks && <PanelSectionRow><div style={text}>{state.target === "backup" ? "与个人备份核对" : "当前配置检查"}{state.checks.map(([name, issue]) =>
+        <div key={name} style={{ color: issue ? "#ffbf85" : "inherit" }}>{issue ? "未通过" : "通过"} · {name}{issue && `：${issue}`}</div>)}</div></PanelSectionRow>}
+      <PanelSectionRow><strong>个人备份</strong></PanelSectionRow>
       {state?.can_backup === false && <PanelSectionRow><div style={text}>未找到完整的 WIN5 自定义键位，无法新建备份。{state.available ? "已有备份仍可恢复。" : "原厂设置无需备份，插件不会自动改键。"}</div></PanelSectionRow>}
       {state?.available && <Fragment>
         <PanelSectionRow><div style={text}>备份于 {state.created?.slice(0, 19).replace("T", " ")}<br/>{state.version}</div></PanelSectionRow>
         <PanelSectionRow><ButtonItem layout="below" disabled={busy} onClick={() => showModal(<KeysDialog backup={state} />)}><span style={singleLine}>查看备份键位</span></ButtonItem></PanelSectionRow>
-        {!busy && <PanelSectionRow><div style={text}>当前与备份核对{state.checks?.map(([name, issue]) =>
-          <div key={name} style={{ color: issue ? "#ffbf85" : "inherit" }}>{issue ? "未通过" : "通过"} · {name}{issue && `：${issue}`}</div>)}</div></PanelSectionRow>}
       </Fragment>}
       <PanelSectionRow><ButtonItem layout="below" disabled={busy} onClick={() => void execute("status")}>重新检查</ButtonItem></PanelSectionRow>
-      <PanelSectionRow><ButtonItem layout="below" disabled={busy || !state?.can_backup} onClick={() => showModal(<AuthorizationDialog action="backup" identifier={state?.id ?? ""} execute={execute} />)}>备份当前键位</ButtonItem></PanelSectionRow>
-      <PanelSectionRow><ButtonItem layout="below" disabled={busy || !state?.available || !state.id} onClick={() => showModal(<AuthorizationDialog action="restore" identifier={state?.id ?? ""} execute={execute} />)}>恢复备份</ButtonItem></PanelSectionRow>
+      <PanelSectionRow><ButtonItem layout="below" disabled={busy || !state?.can_backup} onClick={() => authorize("backup")}>备份当前键位</ButtonItem></PanelSectionRow>
+      <PanelSectionRow><ButtonItem layout="below" disabled={busy || !state?.available || !state.id} onClick={() => authorize("restore")}>恢复备份</ButtonItem></PanelSectionRow>
       <PanelSectionRow><ButtonItem layout="below" onClick={() => showModal(<KeysDialog />)}><span style={singleLine}>改键说明</span></ButtonItem></PanelSectionRow>
+      </Fragment>}
     </Fragment>}
   </Fragment>;
 }

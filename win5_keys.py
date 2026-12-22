@@ -28,8 +28,25 @@ VENDOR = tuple(Path('/usr/share/inputplumber') / name for name in (
     'devices/50-gpd_win5.yaml', 'capability_maps/gpd_menu.yaml', 'capability_maps/gpd_type4.yaml'))
 STATE = Path('/run/umeyc-win5-menu/state')
 SHORTCUT = Path('/home/deck/.config/UmeYc-Tools/game-shortcut.json')
-BUTTONS = ('off', 'win5_menu', 'a', 'b', 'x', 'y', 'lb', 'rb', 'view', 'menu', 'l3', 'r3')
+BODY_KEYS = {'win5_home': 'Home', 'win5_keyboard': '键盘图标'}
+BUTTONS = ('off', 'win5_menu', *BODY_KEYS, 'a', 'b', 'x', 'y', 'lb', 'rb', 'view', 'menu', 'l3', 'r3')
+LEGACY_READER = '58cb4074b1ea08a0dbbfefa46a6e09e94b01bffb6ba1e1e25b66ca9d59511d2e'
 MENU_PROFILE = 'UmeYc Tools Win5 Menu'
+DEFAULT_PROFILE = Path('/usr/share/inputplumber/profiles/default.yaml')
+PRESETS = ('default', 'recommended')
+ROOT = Path(__file__).resolve().parent
+RESOURCES = ROOT / 'presets/win5'
+KNOWN_VENDOR = ('c8b6d6315893009b970a6afd1a08256ca0ada1ee320728438f05c142acad20a7',
+                '1fb10436c4ee885c7205f279467e1d00b4045b4279a22025fe628faa27351318',
+                '605b7c67c389ce4ac67a2e2be832a6f45cf3f05bdb2a227732dc4432483da857')
+RESOURCE_HASHES = {
+    'gpd_type4.yaml': '405f567afe912bac70d898fe217339b1d0492ab8a76b37ddc29f882bbd12490a',
+    'win5-short-press-swap.yaml': '4ff64e9816598f98f2057a55d824727390701c820f19784b190d9d6730108c41',
+    'load-win5-short-press-swap.sh': '1fa672a8fb8a7bcb70570edfacf9e2ae0eb964994922a853e46b98cc1ff1eb53',
+    'win5-menu-reader.py': '8d48f277999d4c5a06458ab6b95f3e3ad012c61f5b3cc35bc9ac910783fa8d99',
+    'win5-short-press-swap.service': '4cc578a8b2e02429a3ffda4995f97824151d5d16cd439d841eb190e271ffc18a',
+    'umeyc-win5-menu.service': 'a9f48ef4f7d46ce25a09abe24a9d1e6b13f725dc0b810b8b0c3a9fca2cd7f5e6',
+}
 
 
 def require(condition, message):
@@ -69,6 +86,32 @@ def digest(data):
 
 def vendor():
     return {str(path): digest(path.read_bytes()) for path in VENDOR}
+
+
+def menu_button():
+    menu_map = yaml.safe_load(VENDOR[1].read_bytes())
+    menu, = [action(rule['target_event']) for rule in menu_map['mapping']
+             if any(event.get('evdev', {}).get('event_code') == 'BTN_MODE' for event in rule['source_events'])]
+    return menu
+
+
+def recommended_files():
+    files = {}
+    for path in FILES:
+        base = ROOT if path.name in ('win5-menu-reader.py', UNITS[1]) else RESOURCES
+        content = (base / path.name).read_bytes()
+        require(digest(content) == RESOURCE_HASHES[path.name], f'推荐配置校验失败：{path.name}')
+        files[str(path)] = content.decode()
+    return files
+
+
+def preset(name):
+    require(name in PRESETS, '未知预设')
+    if name == 'default':
+        files = {str(MAP): VENDOR[2].read_text(), str(PROFILE): DEFAULT_PROFILE.read_text()}
+        return {'preset': name, 'files': files, 'button': 'off', 'menu': menu_button(), 'vendor': vendor()}
+    return {'preset': name, 'files': recommended_files(), 'button': 'win5_menu', 'menu': 'Screenshot',
+            'vendor': dict(zip(map(str, VENDOR), KNOWN_VENDOR))}
 
 
 def encode(data):
@@ -114,8 +157,9 @@ def details(data):
     rows.append(['实体 Menu 短按', describe(data['menu'])])
     button = data['button']
     if button != 'off':
-        key = {'win5_menu': '实体 Menu', 'menu': 'Start/Menu'}.get(button, button.upper())
-        rows.append([key + ' 长按 3 秒', '重载 Steam 界面'])
+        key = {'win5_menu': '实体 Menu', 'menu': 'Start/Menu', **BODY_KEYS}.get(button, button.upper())
+        timing = ' 长按信号持续 3 秒' if button in BODY_KEYS else ' 长按 3 秒'
+        rows.append([key + timing, '重载 Steam 界面'])
     return rows
 
 
@@ -149,36 +193,55 @@ def check_files(data):
     require(data['vendor'] == vendor(), '系统手柄定义变化，请先核实兼容性')
     for path in FILES:
         trusted(path)
-        require(path.read_bytes() == data['files'][str(path)].encode(), f'文件与备份不符：{path.name}')
-    require(LOADER.stat().st_mode & 0o100, '开机脚本不可执行')
+        if data.get('preset') == 'default':
+            require(not path.exists(), f'仍有自定义文件：{path.name}')
+        else:
+            require(path.read_bytes() == data['files'][str(path)].encode(), f'文件与目标不符：{path.name}')
+    if data.get('preset') != 'default':
+        require(LOADER.stat().st_mode & 0o100, '开机脚本不可执行')
 
 
-def check_services():
-    for unit in ('inputplumber.service', *UNITS, 'plugin_loader.service'):
+def unit_state(unit):
+    output = run('/usr/bin/systemctl', 'show', '-p', 'ActiveState,UnitFileState,FragmentPath,DropInPaths', unit)
+    props = dict(line.split('=', 1) for line in output.splitlines())
+    path = next(path for path in FILES if path.name == unit)
+    require(not props.get('DropInPaths') and props.get('FragmentPath', '') in ('', str(path)),
+            f'检测到其他服务配置：{unit}')
+    require(props['ActiveState'] in ('active', 'inactive', 'failed') and
+            props.get('UnitFileState', '') in ('enabled', 'disabled', ''), f'请检查服务状态：{unit}')
+    return {'active': props['ActiveState'] == 'active', 'enabled': props.get('UnitFileState') == 'enabled'}
+
+
+def check_services(default=False):
+    for unit in ('inputplumber.service', 'plugin_loader.service'):
         require(run('/usr/bin/systemctl', 'is-active', unit) == 'active', f'{unit} 未运行')
     for unit in UNITS:
-        require(run('/usr/bin/systemctl', 'is-enabled', unit) == 'enabled', f'{unit} 未启用')
+        state = unit_state(unit)
+        require(state == {'active': not default, 'enabled': not default},
+                f'{unit} ' + ('未完全停用' if default else '未运行或未启用'))
 
 
 def check_profile(data):
     live = yaml.safe_load(run('/usr/bin/inputplumber', 'device', device_id(), 'profile', 'dump'))
     require(isinstance(live, dict), '无法读取实时映射')
-    require(live == expected_profile(data), f'实时映射与备份不符，当前：{live.get("name")}')
+    require(live == expected_profile(data), f'实时映射与目标不符，当前：{live.get("name")}')
 
 
 def check_shortcut(data):
     button = json.loads(SHORTCUT.read_bytes())['button'] if SHORTCUT.exists() else 'off'
-    require(button == data['button'], '重载快捷键与备份不符')
-    if button == 'win5_menu':
-        updated, _ = map(int, STATE.read_text().split())
+    require(button == data['button'], '重载快捷键与目标不符')
+    if button == 'win5_menu' or button in BODY_KEYS:
+        state = STATE if button == 'win5_menu' else STATE.with_name(button)
+        updated, _ = map(int, state.read_text().split())
         require(0 <= time.clock_gettime_ns(time.CLOCK_BOOTTIME) - updated < 1_000_000_000,
-                'Menu 读取服务没有新数据')
+                '机身按键服务没有新数据')
 
 
 def verify(data):
     checks = []
-    for name, check in [('文件及系统定义', lambda: check_files(data)), ('服务与开机启动', check_services),
-                        ('实时映射', lambda: check_profile(data)), ('快捷键与 Menu 接管', lambda: check_shortcut(data))]:
+    for name, check in [('文件及系统定义', lambda: check_files(data)),
+                        ('服务与开机启动', lambda: check_services(data.get('preset') == 'default')),
+                        ('实时映射', lambda: check_profile(data)), ('快捷键与机身按键服务', lambda: check_shortcut(data))]:
         try:
             check()
             checks.append([name, ''])
@@ -193,13 +256,12 @@ def save(button):
     for path in FILES:
         trusted(path)
         files[str(path)] = path.read_bytes().decode()
-    menu_map = yaml.safe_load(VENDOR[1].read_bytes())
-    menu, = [action(rule['target_event']) for rule in menu_map['mapping']
-             if any(event.get('evdev', {}).get('event_code') == 'BTN_MODE' for event in rule['source_events'])]
-    data = {'files': files, 'vendor': vendor(), 'button': button, 'menu': menu,
+    data = {'files': files, 'vendor': vendor(), 'button': button, 'menu': menu_button(),
             'created': datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
             'version': run('/usr/bin/pacman', '-Q', 'inputplumber')}
     details(data)
+    if button in BODY_KEYS:
+        check_shortcut(data)
     check_files(data)
     check_services()
     check_profile(data)
@@ -232,19 +294,117 @@ def restore(record, identifier):
     check_services()
 
 
+def system_snapshot(button):
+    require(button in BUTTONS, '快捷键无效')
+    files, modes = {}, {}
+    for path in FILES:
+        trusted(path)
+        if path.exists():
+            files[str(path)] = path.read_bytes().decode()
+            modes[str(path)] = path.stat().st_mode & 0o777
+    return {'files': files, 'modes': modes, 'button': button,
+            'units': {unit: unit_state(unit) for unit in UNITS}}
+
+
+def apply_system(config):
+    ctl = '/usr/bin/systemctl'
+    for unit in reversed(UNITS):
+        state = unit_state(unit)
+        if state['active']:
+            run(ctl, 'stop', unit)
+        if state['enabled']:
+            run(ctl, 'disable', unit)
+    for path in FILES:
+        trusted(path)
+        if str(path) in config['files']:
+            atomic(path, config['files'][str(path)].encode(), config['modes'][str(path)])
+        else:
+            path.unlink(missing_ok=True)
+    run(ctl, 'daemon-reload')
+    run(ctl, 'restart', 'inputplumber.service')
+    for unit, state in config['units'].items():
+        if state['enabled']:
+            run(ctl, 'enable', unit)
+        if state['active']:
+            run(ctl, 'start', unit)
+
+
+def switch_preset(name, button):
+    target = preset(name)
+    require(target['vendor'] == vendor(), '系统手柄定义与推荐配置不兼容，未修改')
+    expected_profile(target)
+    device_id()
+    before = system_snapshot(button)
+    backup = read_backup()['data']['files'] if SNAPSHOT.exists() else {}
+    for file, content in before['files'].items():
+        checksum = digest(content.encode())
+        legacy = Path(file).name == 'win5-menu-reader.py' and checksum == LEGACY_READER
+        require(legacy or checksum == RESOURCE_HASHES[Path(file).name] or backup.get(file) == content,
+                f'发现未备份的其他配置，未修改：{Path(file).name}')
+    enabled = name == 'recommended'
+    config = {'files': target['files'] if enabled else {},
+              'modes': {str(path): 0o755 if path == LOADER else 0o644 for path in FILES},
+              'units': {unit: {'active': enabled, 'enabled': enabled} for unit in UNITS}}
+    atomic(STORE / 'before-preset.json', encode(before), 0o600)
+    try:
+        apply_system(config)
+        check_files(target)
+        check_services(not enabled)
+        for attempt in range(10):
+            try:
+                check_profile({**target, 'button': button if enabled else 'off'})
+                break
+            except (ValueError, subprocess.SubprocessError):
+                if attempt == 9:
+                    raise
+                time.sleep(0.5)
+    except Exception as error:
+        try:
+            apply_system(before)
+            require(system_snapshot(button) == before, '回退状态不符')
+        except Exception as failure:
+            raise ValueError(f'切换失败：{error}；回退失败：{failure}，请检查 before-preset.json') from failure
+        raise ValueError(f'切换失败，已回退系统配置：{error}') from error
+
+
+def status(target=''):
+    require(target in ('', 'backup', 'restore', *PRESETS), '未知检查目标')
+    record = read_backup() if SNAPSHOT.exists() else None
+    present = [path for path in FILES if path.is_file()]
+    complete = len(present) == len(FILES)
+    state = {'available': bool(record), 'can_backup': complete}
+    state['body_keys'] = complete and digest(FILES[3].read_bytes()) == RESOURCE_HASHES['win5-menu-reader.py']
+    if record:
+        backup = record['data']
+        state.update(id=record['id'], created=backup['created'], version=backup['version'], rows=details(backup))
+    current = 'custom' if complete else 'incomplete' if present else 'default'
+    if complete and all(digest(path.read_bytes()) == RESOURCE_HASHES[path.name] for path in FILES):
+        current = 'recommended'
+    state['current'] = current
+    if target in PRESETS or (not target and current in PRESETS):
+        data = preset(target or current)
+        state['target'] = data['preset']
+        if not target:
+            button = json.loads(SHORTCUT.read_bytes())['button'] if SHORTCUT.exists() else 'off'
+            if button in BUTTONS and button != data['button']:
+                state['custom_shortcut'] = True
+                data['button'] = button
+    elif record:
+        data = backup
+        state['target'] = 'backup'
+    else:
+        return state
+    state.update(button=data['button'], checks=verify(data))
+    return state
+
+
 def main(command):
     require(Path('/sys/class/dmi/id/product_name').read_text().strip() == 'G1618-05' and
             Path('/sys/class/dmi/id/sys_vendor').read_text().strip() == 'GPD' and
             'ID=steamos' in Path('/etc/os-release').read_text().splitlines(), '仅支持 SteamOS 的 GPD Win 5')
-    require(command in ('backup', 'restore', 'status'), '未知操作')
+    require(command in ('backup', 'restore', 'status', *PRESETS), '未知操作')
     if command == 'status':
-        can_backup = all(path.is_file() for path in FILES)
-        if not SNAPSHOT.exists():
-            return {'available': False, 'can_backup': can_backup}
-        record = read_backup()
-        data = record['data']
-        return {'available': True, 'can_backup': can_backup, 'id': record['id'], 'created': data['created'], 'version': data['version'],
-                'button': data['button'], 'rows': details(data), 'checks': verify(data)}
+        return status(sys.argv[2] if len(sys.argv) > 2 else '')
     require(os.geteuid() == 0, '需要本机管理员授权')
     require(len(sys.argv) == 3, '缺少按键操作参数')
     argument = sys.argv[2]
@@ -255,6 +415,8 @@ def main(command):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if command == 'backup':
             return {'written': True, 'id': save(argument)}
+        elif command in PRESETS:
+            switch_preset(command, argument)
         else:
             restore(read_backup(), argument)
     return {'written': True}

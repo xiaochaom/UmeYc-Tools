@@ -9,7 +9,7 @@
       "monitoring",
       "mangohud"
     ],
-    "description": "SteamOS 温度和功耗监控、长按重载 Steam 界面，以及 GPD WIN 5 实体键备份、恢复与复查。",
+    "description": "SteamOS 温度和功耗监控、长按重载 Steam 界面，以及 GPD WIN 5 默认和推荐键位、备份与恢复。",
     "image": ""
   }
 }

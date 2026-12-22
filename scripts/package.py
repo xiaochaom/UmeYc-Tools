@@ -7,6 +7,8 @@ files = (
     "plugin.json", "package.json", "main.py", "steam_ui_shortcut.py",
     "win5-menu-reader.py", "umeyc-win5-menu.service", "dist/index.js",
     "win5_keys.py",
+    "presets/win5/gpd_type4.yaml", "presets/win5/win5-short-press-swap.yaml",
+    "presets/win5/load-win5-short-press-swap.sh", "presets/win5/win5-short-press-swap.service",
 )
 for relative in files:
     if not (root / relative).is_file():

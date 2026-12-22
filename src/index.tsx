@@ -2,9 +2,9 @@ import { callable, definePlugin } from "@decky/api";
 import { ButtonItem, PanelSection, PanelSectionRow, SliderField, ToggleField, quickAccessMenuClasses } from "@decky/ui";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { FaThermometerHalf } from "react-icons/fa";
-import { SteamUIShortcutPanel, startRegistration } from "./SteamUIShortcutPanel";
+import { startRegistration } from "./SteamUIShortcutPanel";
 import { FoldHeader } from "./FoldHeader";
-import { Win5KeysPanel } from "./Win5KeysPanel";
+import { KeySettingsPanel } from "./Win5KeysPanel";
 
 type OverlayStatus = {
   enabled: boolean | null;
@@ -137,8 +137,7 @@ export default definePlugin(() => {
     content: (
       <PanelSection>
         <OverlayPanel />
-        <SteamUIShortcutPanel />
-        <Win5KeysPanel />
+        <KeySettingsPanel />
       </PanelSection>
     ),
   };
