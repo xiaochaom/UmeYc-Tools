@@ -79,7 +79,7 @@ class PresetTests(unittest.TestCase):
         self.units = {unit: {'active': False, 'enabled': False} for unit in keys.UNITS}
         default = root / 'default.yaml'
         default.write_text('kind: DeviceProfile\nname: Default\nmapping: []\n')
-        changes = patch.multiple(keys, FILES=files, MAP=files[0], PROFILE=files[1], LOADER=files[2],
+        changes = patch.multiple(keys, FILES=files, MAP=files[0], PROFILE=files[1], LOADER=files[2], PADDLE=files[-1],
                                  STORE=root, SNAPSHOT=root / 'current.json', SHORTCUT=root / 'shortcut.json',
                                  DEFAULT_PROFILE=default, VENDOR=(root / 'device', root / 'menu', root / 'map'))
         changes.start()
@@ -88,16 +88,18 @@ class PresetTests(unittest.TestCase):
         for name, options in [('trusted', {}), ('device_id', {'return_value': '1'}),
                               ('menu_button', {'return_value': 'Screenshot'}),
                               ('vendor', {'return_value': dict(zip(map(str, keys.VENDOR), keys.KNOWN_VENDOR))}),
-                              ('run', {'side_effect': self.command}), ('check_profile', {})]:
+                              ('run', {'side_effect': self.command}), ('check_profile', {}), ('sync_paddle', {})]:
             mock = patch.object(keys, name, **options)
             mock.start()
             self.addCleanup(mock.stop)
 
     def command(self, executable, operation, *args):
+        if executable == '/usr/bin/pacman':
+            return 'inputplumber test'
         self.assertEqual(executable, '/usr/bin/systemctl')
         if operation == 'is-active':
             return 'active'
-        if operation in ('daemon-reload', 'restart'):
+        if operation in ('daemon-reload', 'restart', 'reset-failed'):
             return ''
         unit = args[-1]
         state = self.units[unit]
@@ -114,6 +116,8 @@ class PresetTests(unittest.TestCase):
     def test_new_device_then_return_to_default_preserves_personal_backup(self):
         self.assertEqual(keys.status()['current'], 'default')
         keys.switch_preset('recommended', 'off')
+        keys.sync_paddle.assert_called_once_with(True)
+        self.assertIn('KEYBOARD_KEY_700e1', keys.PADDLE.read_text())
         self.assertFalse(keys.SNAPSHOT.exists())
         self.assertTrue(keys.status()['body_keys'])
         target = keys.preset('recommended')
@@ -125,6 +129,7 @@ class PresetTests(unittest.TestCase):
         previous = keys.STORE / 'previous.json'
         previous.write_bytes(b'older')
         keys.switch_preset('default', 'win5_menu')
+        keys.sync_paddle.assert_called_with(False)
         self.assertTrue(all(not path.exists() for path in keys.FILES))
         self.assertEqual(keys.SNAPSHOT.read_bytes(), original)
         self.assertEqual(previous.read_bytes(), b'older')
@@ -133,6 +138,38 @@ class PresetTests(unittest.TestCase):
         self.assertEqual(state['button'], 'off')
         self.assertTrue(all(not issue for _, issue in state['checks']))
         self.assertEqual(keys.status('restore')['button'], 'win5_menu')
+
+    def test_paddle_snapshot_restore_and_legacy_compatibility(self):
+        keys.switch_preset('recommended', 'off')
+        rule = keys.PADDLE.read_bytes()
+        keys.PADDLE.unlink()
+        self.assertTrue(keys.status()['can_backup'])
+        old_id = keys.save('win5_menu')
+        old = keys.read_backup()
+        self.assertNotIn(str(keys.PADDLE), old['data']['files'])
+        keys.PADDLE.write_bytes(rule)
+        keys.sync_paddle.reset_mock()
+        keys.restore(old, old_id)
+        keys.sync_paddle.assert_not_called()
+        self.assertEqual(keys.PADDLE.read_bytes(), rule)
+        new_id = keys.save('win5_menu')
+        self.assertIn('L4 左背键', dict(keys.status('backup')['rows']))
+        keys.PADDLE.unlink()
+        keys.restore(keys.read_backup(), new_id)
+        keys.sync_paddle.assert_called_once_with(True)
+        self.assertEqual(keys.PADDLE.read_bytes(), rule)
+        self.assertIsNone(json.loads((keys.STORE / 'before-restore.json').read_bytes())[str(keys.PADDLE)])
+
+    def test_unrecognized_paddle_rule_cannot_replace_backup(self):
+        keys.switch_preset('recommended', 'off')
+        original = keys.save('win5_menu')
+        keys.PADDLE.write_text('unknown')
+        with self.assertRaisesRegex(ValueError, '未知的 L4'):
+            keys.save('win5_menu')
+        self.assertEqual(keys.read_backup()['id'], original)
+        with self.assertRaisesRegex(ValueError, '未知的 L4'):
+            keys.restore(keys.read_backup(), original)
+        self.assertEqual(keys.PADDLE.read_text(), 'unknown')
 
     def test_unknown_file_aborts_without_writes(self):
         keys.MAP.write_text('other mapping')

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -21,9 +22,10 @@ SNAPSHOT = STORE / 'current.json'
 MAP = Path('/etc/inputplumber/capability_maps.d/gpd_type4.yaml')
 PROFILE = Path('/etc/inputplumber/profiles/win5-short-press-swap.yaml')
 LOADER = Path('/etc/inputplumber/load-win5-short-press-swap.sh')
+PADDLE = Path('/etc/udev/rules.d/89-win5-paddle-shift.rules')
 UNITS = ('win5-short-press-swap.service', 'umeyc-win5-menu.service')
 FILES = (MAP, PROFILE, LOADER, Path('/etc/umeyc-win5-menu/win5-menu-reader.py'),
-         *(Path('/etc/systemd/system') / unit for unit in UNITS))
+         *(Path('/etc/systemd/system') / unit for unit in UNITS), PADDLE)
 VENDOR = tuple(Path('/usr/share/inputplumber') / name for name in (
     'devices/50-gpd_win5.yaml', 'capability_maps/gpd_menu.yaml', 'capability_maps/gpd_type4.yaml'))
 STATE = Path('/run/umeyc-win5-menu/state')
@@ -40,6 +42,7 @@ KNOWN_VENDOR = ('c8b6d6315893009b970a6afd1a08256ca0ada1ee320728438f05c142acad20a
                 '1fb10436c4ee885c7205f279467e1d00b4045b4279a22025fe628faa27351318',
                 '605b7c67c389ce4ac67a2e2be832a6f45cf3f05bdb2a227732dc4432483da857')
 RESOURCE_HASHES = {
+    '89-win5-paddle-shift.rules': 'fad33ba5dbf46df57d2552dea8c84e5b845685d9473c277348ef6004b64e309f',
     'gpd_type4.yaml': '405f567afe912bac70d898fe217339b1d0492ab8a76b37ddc29f882bbd12490a',
     'win5-short-press-swap.yaml': '4ff64e9816598f98f2057a55d824727390701c820f19784b190d9d6730108c41',
     'load-win5-short-press-swap.sh': '1fa672a8fb8a7bcb70570edfacf9e2ae0eb964994922a853e46b98cc1ff1eb53',
@@ -123,8 +126,11 @@ def read_backup():
     record = json.loads(SNAPSHOT.read_bytes())
     data = record['data']
     require(record['id'] == digest(encode(data)), '备份校验失败')
-    require(set(data['files']) == set(map(str, FILES)) and data['button'] in BUTTONS,
+    paths = set(map(str, FILES))
+    require(set(data['files']) in (paths, paths - {str(PADDLE)}) and data['button'] in BUTTONS,
             '备份内容不完整')
+    if str(PADDLE) in data['files']:
+        validate_paddle(data['files'][str(PADDLE)].encode())
     return record
 
 
@@ -155,6 +161,8 @@ def details(data):
         keys = tuple(map(action, rule['source_events']))
         rows.append([names.get(keys, ' + '.join(keys)), describe(action(rule['target_event']))])
     rows.append(['实体 Menu 短按', describe(data['menu'])])
+    if str(PADDLE) in data['files']:
+        rows.append(['L4 左背键', '过滤额外的左 Shift'])
     button = data['button']
     if button != 'off':
         key = {'win5_menu': '实体 Menu', 'menu': 'Start/Menu', **BODY_KEYS}.get(button, button.upper())
@@ -195,6 +203,8 @@ def check_files(data):
         trusted(path)
         if data.get('preset') == 'default':
             require(not path.exists(), f'仍有自定义文件：{path.name}')
+        elif path == PADDLE and str(path) not in data['files']:
+            continue  # Older personal backups did not manage the paddle rule.
         else:
             require(path.read_bytes() == data['files'][str(path)].encode(), f'文件与目标不符：{path.name}')
     if data.get('preset') != 'default':
@@ -255,6 +265,10 @@ def save(button):
     files = {}
     for path in FILES:
         trusted(path)
+        if path == PADDLE:
+            if not path.exists():
+                continue
+            validate_paddle(path.read_bytes())
         files[str(path)] = path.read_bytes().decode()
     data = {'files': files, 'vendor': vendor(), 'button': button, 'menu': menu_button(),
             'created': datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
@@ -273,6 +287,40 @@ def save(button):
     return saved['id']
 
 
+def validate_paddle(content):
+    require(digest(content) == RESOURCE_HASHES[PADDLE.name], '发现未知的 L4 规则，未修改')
+
+
+def paddle_device():
+    match = {'phys': 'usb-0000:66:00.0-5.3/input0', 'id/vendor': '045e', 'id/product': '002d'}
+    devices = [p for p in Path('/sys/class/input').glob('event*')
+               if all((p / 'device' / key).is_file() and (p / 'device' / key).read_text().strip() == value
+                      for key, value in match.items())]
+    require(len(devices) == 1, '未找到唯一的 Win5 内置背键接口')
+    return devices[0]
+
+
+def sync_paddle(enabled):
+    # Rule removal alone does not reset the running kernel's HID keymap.
+    run('/usr/bin/udevadm', 'control', '--reload-rules')
+    device = paddle_device()
+    with (Path('/dev/input') / device.name).open('rb', buffering=0) as stream:
+        require(os.fstat(stream.fileno()).st_rdev ==
+                os.makedev(*map(int, (device / 'dev').read_text().split(':'))), '背键接口已变化')
+
+        def keycode(scan):
+            raw = fcntl.ioctl(stream, 0x80084504, struct.pack('II', scan, 0))  # EVIOCGKEYCODE
+            return struct.unpack('II', raw)[1]
+
+        scan = 0x700e1
+        target = 0 if enabled else 42  # KEY_RESERVED / KEY_LEFTSHIFT
+        current = keycode(scan)
+        require(current in (0, 42) and keycode(0x70069) == 184, '内置背键扫描码不匹配')
+        if current != target:
+            fcntl.ioctl(stream, 0x40084504, struct.pack('II', scan, target))  # EVIOCSKEYCODE
+        require(keycode(scan) == target and keycode(0x70069) == 184, 'L4 过滤状态校验失败')
+
+
 def restore(record, identifier):
     require(record['id'] == identifier, '备份已经变化，请刷新后重试')
     data = record['data']
@@ -280,12 +328,17 @@ def restore(record, identifier):
     device_id()
     expected_profile(data)
     before = {}
-    for path in FILES:
+    paths = [path for path in FILES if str(path) in data['files']]
+    for path in paths:
         trusted(path)
         before[str(path)] = path.read_bytes().decode() if path.exists() else None
+    if PADDLE in paths and PADDLE.exists():
+        validate_paddle(PADDLE.read_bytes())
     atomic(STORE / 'before-restore.json', encode(before), 0o600)
-    for path in FILES:
+    for path in paths:
         atomic(path, data['files'][str(path)].encode(), 0o755 if path == LOADER else 0o644)
+    if PADDLE in paths:
+        sync_paddle(True)
     run('/usr/bin/systemctl', 'daemon-reload')
     run('/usr/bin/systemctl', 'enable', *UNITS)
     run('/usr/bin/systemctl', 'reset-failed', *UNITS)
@@ -320,6 +373,7 @@ def apply_system(config):
             atomic(path, config['files'][str(path)].encode(), config['modes'][str(path)])
         else:
             path.unlink(missing_ok=True)
+    sync_paddle(str(PADDLE) in config['files'])
     run(ctl, 'daemon-reload')
     run(ctl, 'restart', 'inputplumber.service')
     for unit, state in config['units'].items():
@@ -371,14 +425,14 @@ def status(target=''):
     require(target in ('', 'backup', 'restore', *PRESETS), '未知检查目标')
     record = read_backup() if SNAPSHOT.exists() else None
     present = [path for path in FILES if path.is_file()]
-    complete = len(present) == len(FILES)
+    complete = all(path in present for path in FILES if path != PADDLE)
     state = {'available': bool(record), 'can_backup': complete}
     state['body_keys'] = complete and digest(FILES[3].read_bytes()) == RESOURCE_HASHES['win5-menu-reader.py']
     if record:
         backup = record['data']
         state.update(id=record['id'], created=backup['created'], version=backup['version'], rows=details(backup))
     current = 'custom' if complete else 'incomplete' if present else 'default'
-    if complete and all(digest(path.read_bytes()) == RESOURCE_HASHES[path.name] for path in FILES):
+    if len(present) == len(FILES) and all(digest(path.read_bytes()) == RESOURCE_HASHES[path.name] for path in FILES):
         current = 'recommended'
     state['current'] = current
     if target in PRESETS or (not target and current in PRESETS):

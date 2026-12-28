@@ -7,9 +7,9 @@ import { SteamUIShortcutField } from "./SteamUIShortcutPanel";
 const titles = { backup: "备份当前键位", restore: "恢复备份", default: "恢复默认配置", recommended: "加载推荐配置" };
 const prompts = {
   backup: "将保存当前键位，并保留上一份备份。",
-  restore: "将恢复个人备份中的 6 个配置文件和重载快捷键。",
-  default: "撤销自定义映射，关闭重载快捷键，使用本机系统默认值。F13 打开侧栏，实体 Menu 截图，键盘图标短按打开键盘、长按打开侧栏。个人备份不变。",
-  recommended: "F13 截图，实体 Menu 短按打开键盘、长按 3 秒重载 Steam，键盘图标短按打开侧栏、长按无动作。将安装并启用两个按键服务，个人备份不变。",
+  restore: "将恢复个人备份中的配置文件和重载快捷键。旧备份未包含 L4 过滤规则时，保留当前过滤设置。",
+  default: "撤销自定义映射和 L4 的左 Shift 过滤，关闭重载快捷键。F13 打开侧栏，实体 Menu 截图，键盘图标短按打开键盘、长按打开侧栏。个人备份不变。",
+  recommended: "保留独立 L4，过滤内置背键额外发出的左 Shift。F13 截图，实体 Menu 短按打开键盘、长按 3 秒重载 Steam，键盘图标短按打开侧栏、长按无动作。将安装并启用两个按键服务，个人备份不变。",
 };
 const profiles = { default: "系统默认", recommended: "推荐配置", custom: "自定义", incomplete: "配置不完整" };
 type Action = "status" | keyof typeof titles;
